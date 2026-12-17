@@ -92,6 +92,12 @@ CREATE TABLE IF NOT EXISTS exposures (
 CREATE INDEX IF NOT EXISTS idx_exposures_advisory
     ON exposures (advisory_id);
 
+CREATE TABLE IF NOT EXISTS plans (
+    day INTEGER PRIMARY KEY,
+    slots INTEGER NOT NULL CHECK (slots BETWEEN 0 AND 1000),
+    upgrades_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     caller_id TEXT NOT NULL REFERENCES callers(caller_id),
     idempotency_key TEXT NOT NULL,
