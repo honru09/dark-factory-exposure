@@ -1,0 +1,226 @@
+"""Crash-safe SQLite persistence layer (WAL + synchronous=FULL)."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Iterator
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    highest_accepted_day INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS callers (
+    caller_id TEXT PRIMARY KEY,
+    role TEXT NOT NULL CHECK (role IN ('feed', 'scanner', 'ops', 'team')),
+    team_id TEXT UNIQUE,
+    current_token TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS used_tokens (
+    token TEXT PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS teams (
+    team_id TEXT PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS deployments (
+    deployment_id TEXT PRIMARY KEY,
+    team_id TEXT NOT NULL REFERENCES teams(team_id),
+    criticality INTEGER NOT NULL CHECK (criticality BETWEEN 1 AND 5),
+    windows_json TEXT NOT NULL,
+    last_scan_day INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_deployments_team
+    ON deployments (team_id);
+
+CREATE TABLE IF NOT EXISTS releases (
+    package TEXT NOT NULL,
+    version TEXT NOT NULL,
+    major INTEGER NOT NULL,
+    minor INTEGER NOT NULL,
+    patch INTEGER NOT NULL,
+    day INTEGER NOT NULL,
+    PRIMARY KEY (package, version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_releases_pkg_ver
+    ON releases (package, major, minor, patch);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    caller_id TEXT NOT NULL REFERENCES callers(caller_id),
+    idempotency_key TEXT NOT NULL,
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    request_body TEXT NOT NULL,
+    response_status INTEGER NOT NULL,
+    response_body TEXT NOT NULL,
+    PRIMARY KEY (caller_id, idempotency_key)
+);
+"""
+
+
+@dataclass(frozen=True)
+class Caller:
+    caller_id: str
+    role: str
+    team_id: str | None
+
+
+class ExposureStore:
+    """Thread-safe, crash-safe SQLite store for Exposure state."""
+
+    def __init__(self, data_dir: str) -> None:
+        self.data_dir = os.path.abspath(data_dir)
+        os.makedirs(self.data_dir, exist_ok=True)
+        self.db_path = os.path.join(self.data_dir, "exposure.db")
+        self._write_lock = threading.Lock()
+        self._local = threading.local()
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(
+            self.db_path,
+            timeout=30.0,
+            isolation_level=None,
+            check_same_thread=True,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = FULL;")
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        return conn
+
+    def _get_conn(self) -> sqlite3.Connection:
+        conn: sqlite3.Connection | None = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._connect()
+            self._local.conn = conn
+        return conn
+
+    def _init_db(self) -> None:
+        with self._write_lock:
+            conn = self._get_conn()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for stmt in SCHEMA_SQL.strip().split(";"):
+                    s = stmt.strip()
+                    if s:
+                        conn.execute(s)
+                conn.execute(
+                    "INSERT OR IGNORE INTO meta (id, highest_accepted_day) VALUES (1, 0)"
+                )
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+
+    @contextmanager
+    def write_transaction(self) -> Iterator[sqlite3.Connection]:
+        """Serialized BEGIN IMMEDIATE transaction committed on clean exit."""
+        with self._write_lock:
+            conn = self._get_conn()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                if conn.in_transaction:
+                    conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+    @contextmanager
+    def read_transaction(self) -> Iterator[sqlite3.Connection]:
+        """Consistent read snapshot (non-blocking under WAL)."""
+        conn = self._get_conn()
+        conn.execute("BEGIN DEFERRED")
+        try:
+            yield conn
+        finally:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+
+    def close_thread_connection(self) -> None:
+        conn: sqlite3.Connection | None = getattr(self._local, "conn", None)
+        if conn is not None:
+            conn.close()
+            self._local.conn = None
+
+    @staticmethod
+    def get_caller_by_token(conn: sqlite3.Connection, token: str) -> Caller | None:
+        row = conn.execute(
+            "SELECT caller_id, role, team_id FROM callers WHERE current_token = ?",
+            (token,),
+        ).fetchone()
+        if row is None:
+            return None
+        return Caller(
+            caller_id=row["caller_id"],
+            role=row["role"],
+            team_id=row["team_id"],
+        )
+
+    @staticmethod
+    def get_highest_accepted_day(conn: sqlite3.Connection) -> int:
+        row = conn.execute(
+            "SELECT highest_accepted_day FROM meta WHERE id = 1"
+        ).fetchone()
+        return int(row["highest_accepted_day"]) if row is not None else 0
+
+    @staticmethod
+    def advance_highest_accepted_day(conn: sqlite3.Connection, day: int) -> None:
+        conn.execute(
+            "UPDATE meta SET highest_accepted_day = MAX(highest_accepted_day, ?) WHERE id = 1",
+            (day,),
+        )
+
+    @staticmethod
+    def get_idempotency_record(
+        conn: sqlite3.Connection, caller_id: str, idempotency_key: str
+    ) -> sqlite3.Row | None:
+        return conn.execute(
+            """
+            SELECT method, path, request_body, response_status, response_body
+            FROM idempotency_keys
+            WHERE caller_id = ? AND idempotency_key = ?
+            """,
+            (caller_id, idempotency_key),
+        ).fetchone()
+
+    @staticmethod
+    def save_idempotency_record(
+        conn: sqlite3.Connection,
+        caller_id: str,
+        idempotency_key: str,
+        method: str,
+        path: str,
+        request_body: str,
+        response_status: int,
+        response_body: str,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO idempotency_keys (
+                caller_id, idempotency_key, method, path,
+                request_body, response_status, response_body
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                caller_id,
+                idempotency_key,
+                method,
+                path,
+                request_body,
+                response_status,
+                response_body,
+            ),
+        )
