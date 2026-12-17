@@ -12,14 +12,19 @@ from .errors import ApiError, method_not_allowed, not_found, validation_failed
 from .service import ExposureService, HttpResponse
 from .store import ExposureStore
 
-MAX_BODY_BYTES = 64 * 1024 * 1024  # 64 MiB safety cap
+MAX_BODY_BYTES = 128 * 1024 * 1024  # 128 MiB safety cap (supports large imports)
 MAX_DRAIN_BYTES = 64 * 1024  # 64 KiB safe drain cap for 404/405 keep-alive
+CLIENT_DISCONNECT_ERRORS = (
+    BrokenPipeError,
+    ConnectionResetError,
+    ConnectionAbortedError,
+)
 
 
 class ExposureHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
-    request_queue_size = 128
+    request_queue_size = 256
 
     def __init__(
         self,
@@ -36,6 +41,12 @@ class ExposureHTTPServer(ThreadingHTTPServer):
             super().process_request_thread(request, client_address)
         finally:
             self.store.close_thread_connection()
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        exc_type, _exc_val, _exc_tb = sys.exc_info()
+        if exc_type is not None and issubclass(exc_type, CLIENT_DISCONNECT_ERRORS):
+            return
+        super().handle_error(request, client_address)
 
 
 class ExposureRequestHandler(BaseHTTPRequestHandler):
@@ -171,6 +182,15 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                     raise method_not_allowed()
                 raw_body = _consume_body()
                 resp = service.handle_test_reset(raw_body)
+            elif path == "/_test/export":
+                if method != "GET":
+                    raise method_not_allowed()
+                resp = service.handle_test_export()
+            elif path == "/_test/import":
+                if method != "POST":
+                    raise method_not_allowed()
+                raw_body = _consume_body()
+                resp = service.handle_test_import(raw_body)
             elif path == "/tokens":
                 if method != "POST":
                     raise method_not_allowed()
@@ -293,6 +313,9 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                 )
             else:
                 raise not_found()
+        except CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
+            return
         except ApiError as err:
             resp = HttpResponse.from_error(err)
         except Exception:
@@ -304,7 +327,10 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
         if not body_consumed and not self.close_connection:
             self._drain_or_close_unread_body()
 
-        self._send_http_response(resp, head_only=(method == "HEAD"))
+        try:
+            self._send_http_response(resp, head_only=(method == "HEAD"))
+        except CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
 
     def do_GET(self) -> None:
         self._dispatch("GET")

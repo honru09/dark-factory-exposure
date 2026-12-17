@@ -137,11 +137,12 @@ class ExposureStore:
             check_same_thread=True,
         )
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.execute("PRAGMA busy_timeout = 15000;")
         if set_wal:
             conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA synchronous = FULL;")
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA temp_store = MEMORY;")
         return conn
 
     def _get_conn(self) -> sqlite3.Connection:
@@ -154,20 +155,22 @@ class ExposureStore:
     def _init_db(self) -> None:
         with self._write_lock:
             conn = self._connect(set_wal=True)
-            self._local.conn = conn
-            conn.execute("BEGIN IMMEDIATE")
             try:
-                for stmt in SCHEMA_SQL.strip().split(";"):
-                    s = stmt.strip()
-                    if s:
-                        conn.execute(s)
-                conn.execute(
-                    "INSERT OR IGNORE INTO meta (id, highest_accepted_day) VALUES (1, 0)"
-                )
-                conn.execute("COMMIT")
-            except BaseException:
-                conn.execute("ROLLBACK")
-                raise
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    for stmt in SCHEMA_SQL.strip().split(";"):
+                        s = stmt.strip()
+                        if s:
+                            conn.execute(s)
+                    conn.execute(
+                        "INSERT OR IGNORE INTO meta (id, highest_accepted_day) VALUES (1, 0)"
+                    )
+                    conn.execute("COMMIT")
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+            finally:
+                conn.close()
 
     @contextmanager
     def write_transaction(self) -> Iterator[sqlite3.Connection]:
@@ -198,8 +201,10 @@ class ExposureStore:
     def close_thread_connection(self) -> None:
         conn: sqlite3.Connection | None = getattr(self._local, "conn", None)
         if conn is not None:
-            conn.close()
-            self._local.conn = None
+            try:
+                conn.close()
+            finally:
+                self._local.conn = None
 
     @staticmethod
     def get_caller_by_token(conn: sqlite3.Connection, token: str) -> Caller | None:

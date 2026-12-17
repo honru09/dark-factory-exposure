@@ -16,6 +16,11 @@ from .errors import (
     validation_failed,
 )
 from .planner import compute_plan
+from .state_transfer import (
+    apply_validated_import,
+    export_snapshot_bytes,
+    parse_and_validate_import,
+)
 from .store import Caller, ExposureStore
 from .validation import (
     VersionTuple,
@@ -207,6 +212,17 @@ class ExposureService:
                 [(tok,) for tok in used_tokens],
             )
 
+        return HttpResponse(status=204, body=None)
+
+    def handle_test_export(self) -> HttpResponse:
+        with self.store.read_transaction() as conn:
+            body = export_snapshot_bytes(conn)
+        return HttpResponse(status=200, body=body)
+
+    def handle_test_import(self, raw_body: bytes) -> HttpResponse:
+        validated = parse_and_validate_import(raw_body)
+        with self.store.write_transaction() as conn:
+            apply_validated_import(conn, validated)
         return HttpResponse(status=204, body=None)
 
     # --- Strict §4 authenticated mutating pipeline ---
@@ -1047,50 +1063,45 @@ class ExposureService:
     ) -> HttpResponse:
         def _run(conn: sqlite3.Connection, _caller: Caller) -> HttpResponse:
             d = self.store.get_highest_accepted_day(conn)
-            rows = conn.execute(
+            d_str = str(d)
+            d_len = len(d_str)
+            row = conn.execute(
                 """
                 SELECT
-                    d.criticality,
-                    a.severity,
-                    a.exploited_day,
-                    e.fix_by
+                    COUNT(*) AS open_exposures,
+                    COALESCE(SUM(
+                        CASE
+                            WHEN (? > LENGTH(e.fix_by) OR (? = LENGTH(e.fix_by) AND ? > e.fix_by))
+                            THEN 1 ELSE 0
+                        END
+                    ), 0) AS overdue,
+                    COALESCE(SUM(
+                        CASE WHEN a.exploited_day IS NOT NULL THEN 1 ELSE 0 END
+                    ), 0) AS exploited_open,
+                    COALESCE(SUM(
+                        d.criticality * a.severity
+                        * (CASE WHEN a.exploited_day IS NOT NULL AND a.exploited_day <= ? THEN 10 ELSE 1 END)
+                        * (CASE
+                            WHEN (? > LENGTH(e.fix_by) OR (? = LENGTH(e.fix_by) AND ? > e.fix_by))
+                            THEN 5 ELSE 1
+                        END)
+                    ), 0) AS risk
                 FROM exposures e
                 JOIN deployments d ON d.deployment_id = e.deployment_id
                 JOIN advisories a ON a.advisory_id = e.advisory_id
-                """
-            ).fetchall()
-
-            open_exposures = len(rows)
-            overdue_count = 0
-            exploited_open = 0
-            total_risk = 0
-            for r in rows:
-                crit = int(r["criticality"])
-                sev = int(r["severity"])
-                exp_day = r["exploited_day"]
-                fix_by = int(r["fix_by"])
-                is_exploited = exp_day is not None and int(exp_day) <= d
-                is_overdue = d > fix_by
-                if exp_day is not None:
-                    exploited_open += 1
-                if is_overdue:
-                    overdue_count += 1
-                weight = (
-                    crit
-                    * sev
-                    * (10 if is_exploited else 1)
-                    * (5 if is_overdue else 1)
-                )
-                total_risk += weight
+                """,
+                (d_len, d_len, d_str, d, d_len, d_len, d_str),
+            ).fetchone()
+            assert row is not None
 
             return HttpResponse.json(
                 200,
                 {
                     "day": d,
-                    "open_exposures": open_exposures,
-                    "overdue": overdue_count,
-                    "exploited_open": exploited_open,
-                    "risk": total_risk,
+                    "open_exposures": int(row["open_exposures"]),
+                    "overdue": int(row["overdue"]),
+                    "exploited_open": int(row["exploited_open"]),
+                    "risk": int(row["risk"]),
                 },
             )
 
