@@ -13,6 +13,7 @@ from .service import ExposureService, HttpResponse
 from .store import ExposureStore
 
 MAX_BODY_BYTES = 64 * 1024 * 1024  # 64 MiB safety cap
+MAX_DRAIN_BYTES = 64 * 1024  # 64 KiB safe drain cap for 404/405 keep-alive
 
 
 class ExposureHTTPServer(ThreadingHTTPServer):
@@ -107,6 +108,8 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
 
     def _send_http_response(self, resp: HttpResponse, head_only: bool = False) -> None:
         self.send_response(resp.status)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         if resp.status == 204 or resp.body is None:
             self.end_headers()
             return
@@ -116,6 +119,33 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
         if not head_only:
             self.wfile.write(resp.body)
 
+    def _drain_or_close_unread_body(self) -> None:
+        """Keep HTTP/1.1 framing synchronized when a route rejects before reading body."""
+        te = self.headers.get("Transfer-Encoding")
+        if te:
+            self.close_connection = True
+            return
+        raw_cl = self.headers.get("Content-Length")
+        if raw_cl is None:
+            return
+        try:
+            length = int(raw_cl.strip())
+        except ValueError:
+            self.close_connection = True
+            return
+        if length == 0:
+            return
+        if length < 0 or length > MAX_DRAIN_BYTES:
+            self.close_connection = True
+            return
+        try:
+            drained = self.rfile.read(length)
+        except OSError:
+            self.close_connection = True
+            return
+        if len(drained) != length:
+            self.close_connection = True
+
     def _dispatch(self, method: str) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
@@ -123,6 +153,13 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
         service = self.server.service
         auth_headers = self.headers.get_all("Authorization")
         idem_headers = self.headers.get_all("Idempotency-Key")
+        body_consumed = False
+
+        def _consume_body() -> bytes:
+            nonlocal body_consumed
+            data = self._read_body()
+            body_consumed = True
+            return data
 
         try:
             if path == "/health":
@@ -132,12 +169,12 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
             elif path == "/_test/reset":
                 if method != "POST":
                     raise method_not_allowed()
-                raw_body = self._read_body()
+                raw_body = _consume_body()
                 resp = service.handle_test_reset(raw_body)
             elif path == "/tokens":
                 if method != "POST":
                     raise method_not_allowed()
-                raw_body = self._read_body()
+                raw_body = _consume_body()
                 resp = service.handle_post_tokens(
                     path=path,
                     auth_headers=auth_headers,
@@ -147,7 +184,7 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
             elif path == "/releases":
                 if method != "POST":
                     raise method_not_allowed()
-                raw_body = self._read_body()
+                raw_body = _consume_body()
                 resp = service.handle_post_releases(
                     path=path,
                     auth_headers=auth_headers,
@@ -157,7 +194,7 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
             elif path == "/advisories":
                 if method != "POST":
                     raise method_not_allowed()
-                raw_body = self._read_body()
+                raw_body = _consume_body()
                 resp = service.handle_post_advisories(
                     path=path,
                     auth_headers=auth_headers,
@@ -181,7 +218,7 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                 if method != "POST":
                     raise method_not_allowed()
                 adv_id = urllib.parse.unquote(parts[2])
-                raw_body = self._read_body()
+                raw_body = _consume_body()
                 resp = service.handle_post_advisory_exploited(
                     advisory_id=adv_id,
                     path=f"/advisories/{adv_id}/exploited",
@@ -206,7 +243,7 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                 if method != "POST":
                     raise method_not_allowed()
                 dep_id = urllib.parse.unquote(parts[2])
-                raw_body = self._read_body()
+                raw_body = _consume_body()
                 resp = service.handle_post_deployment_scans(
                     deployment_id=dep_id,
                     path=f"/deployments/{dep_id}/scans",
@@ -223,7 +260,7 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                 if method != "POST":
                     raise method_not_allowed()
                 dep_id = urllib.parse.unquote(parts[2])
-                raw_body = self._read_body()
+                raw_body = _consume_body()
                 resp = service.handle_post_deployment_changes(
                     deployment_id=dep_id,
                     path=f"/deployments/{dep_id}/changes",
@@ -247,7 +284,7 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
             elif path == "/plans":
                 if method != "POST":
                     raise method_not_allowed()
-                raw_body = self._read_body()
+                raw_body = _consume_body()
                 resp = service.handle_post_plans(
                     path=path,
                     auth_headers=auth_headers,
@@ -263,6 +300,9 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
             resp = HttpResponse.from_error(
                 ApiError(500, "internal_error", "Internal server error")
             )
+
+        if not body_consumed and not self.close_connection:
+            self._drain_or_close_unread_body()
 
         self._send_http_response(resp, head_only=(method == "HEAD"))
 

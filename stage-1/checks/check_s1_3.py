@@ -303,6 +303,52 @@ def test_contract_invariants_and_policy_units(cli: Client, proc_ref: list[subpro
     )
     assert st == 204
 
+    # Regression: HTTP/1.1 keep-alive stays clean after 404/405 with request bodies
+    # (no silent reconnect wrapper; verify both drained Content-Length and Connection: close paths)
+    ka = http.client.HTTPConnection("127.0.0.1", cli.port, timeout=5.0)
+    try:
+        for bad_method, bad_path, exp_st, exp_code in [
+            ("POST", "/plans/", 404, "not_found"),
+            ("POST", "/health", 405, "method_not_allowed"),
+            ("POST", "/deployments/d_win0", 405, "method_not_allowed"),
+        ]:
+            ka.request(
+                bad_method,
+                bad_path,
+                body=b'{"day":2,"slots":1}',
+                headers={"Content-Type": "application/json"},
+            )
+            r1 = ka.getresponse()
+            b1 = json.loads(r1.read().decode("utf-8"))
+            assert_error(r1.status, b1, exp_st, exp_code, f"keep-alive {bad_method} {bad_path}")
+
+            ka.request("GET", "/health")
+            r2 = ka.getresponse()
+            b2 = json.loads(r2.read().decode("utf-8"))
+            assert r2.status == 200 and b2 == {"status": "ok"}, (
+                f"keep-alive poisoned after {bad_method} {bad_path}: {r2.status} {b2}"
+            )
+
+        # Chunked body on 404 must send Connection: close and leave next request clean
+        chunk_body = b'13\r\n{"day":2,"slots":1}\r\n0\r\n\r\n'
+        ka.putrequest("POST", "/plans/")
+        ka.putheader("Transfer-Encoding", "chunked")
+        ka.endheaders()
+        ka.send(chunk_body)
+        r3 = ka.getresponse()
+        b3 = json.loads(r3.read().decode("utf-8"))
+        assert_error(r3.status, b3, 404, "not_found", "chunked 404")
+        assert (r3.getheader("Connection") or "").lower() == "close", (
+            f"expected Connection: close on unread chunked 404, got {r3.getheader('Connection')!r}"
+        )
+
+        ka.request("GET", "/health")
+        r4 = ka.getresponse()
+        b4 = json.loads(r4.read().decode("utf-8"))
+        assert r4.status == 200 and b4 == {"status": "ok"}, f"post-chunked-404 GET /health failed: {r4.status} {b4}"
+    finally:
+        ka.close()
+
     # §4 check order on POST /plans
     st, body = cli.request("GET", "/plans", token="ops-tok")
     assert_error(st, body, 405, "method_not_allowed", "GET /plans")
