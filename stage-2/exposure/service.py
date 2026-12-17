@@ -16,6 +16,11 @@ from .errors import (
     validation_failed,
 )
 from .planner import compute_plan
+from .state_transfer import (
+    apply_validated_import,
+    export_snapshot_bytes,
+    parse_and_validate_import,
+)
 from .store import Caller, ExposureStore
 from .validation import (
     canonical_json,
@@ -215,6 +220,17 @@ class ExposureService:
                 [(tok,) for tok in used_tokens],
             )
 
+        return HttpResponse(status=204, body=None)
+
+    def handle_test_export(self) -> HttpResponse:
+        with self.store.read_transaction() as conn:
+            body = export_snapshot_bytes(conn)
+        return HttpResponse(status=200, body=body)
+
+    def handle_test_import(self, raw_body: bytes) -> HttpResponse:
+        validated = parse_and_validate_import(raw_body)
+        with self.store.write_transaction() as conn:
+            apply_validated_import(conn, validated)
         return HttpResponse(status=204, body=None)
 
     # --- Strict §4 authenticated mutating pipeline ---

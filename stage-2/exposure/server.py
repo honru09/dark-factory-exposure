@@ -181,6 +181,15 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                     raise method_not_allowed()
                 raw_body = _consume_body()
                 resp = service.handle_test_reset(raw_body)
+            elif path == "/_test/export":
+                if method != "GET":
+                    raise method_not_allowed()
+                resp = service.handle_test_export()
+            elif path == "/_test/import":
+                if method != "POST":
+                    raise method_not_allowed()
+                raw_body = _consume_body()
+                resp = service.handle_test_import(raw_body)
             elif path == "/tokens":
                 if method != "POST":
                     raise method_not_allowed()
