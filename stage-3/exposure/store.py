@@ -1,7 +1,8 @@
-"""Crash-safe SQLite persistence layer for Stage 2 (WAL + synchronous=FULL)."""
+"""Crash-safe SQLite persistence layer for Stage 3 (WAL + synchronous=FULL)."""
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -48,6 +49,7 @@ CREATE TABLE IF NOT EXISTS releases (
     version TEXT NOT NULL,
     day INTEGER NOT NULL,
     yanked_day INTEGER,
+    requires_json TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (ecosystem, package, canon_key)
 );
 
@@ -113,6 +115,47 @@ CREATE TABLE IF NOT EXISTS plans (
     upgrades_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS exposure_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deployment_id TEXT NOT NULL REFERENCES deployments(deployment_id),
+    advisory_id TEXT NOT NULL REFERENCES advisories(advisory_id),
+    ecosystem TEXT NOT NULL CHECK (ecosystem IN ('plain', 'wren', 'heron', 'crane')),
+    package TEXT NOT NULL,
+    opened_day INTEGER NOT NULL,
+    fix_by TEXT NOT NULL,
+    closed_day INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_exposure_log_page
+    ON exposure_log (deployment_id, advisory_id, opened_day, closed_day);
+
+CREATE INDEX IF NOT EXISTS idx_exposure_log_open
+    ON exposure_log (deployment_id, advisory_id) WHERE closed_day IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_exposure_log_days
+    ON exposure_log (opened_day, closed_day, deployment_id, advisory_id, fix_by);
+
+CREATE TABLE IF NOT EXISTS deployment_scans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deployment_id TEXT NOT NULL REFERENCES deployments(deployment_id),
+    day INTEGER NOT NULL,
+    packages_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_deployment_scans_dep_day
+    ON deployment_scans (deployment_id, day, id);
+
+CREATE TABLE IF NOT EXISTS deployment_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deployment_id TEXT NOT NULL REFERENCES deployments(deployment_id),
+    day INTEGER NOT NULL,
+    criticality INTEGER NOT NULL,
+    windows_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_deployment_history_dep_day
+    ON deployment_history (deployment_id, day, id);
+
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     caller_id TEXT NOT NULL REFERENCES callers(caller_id),
     idempotency_key TEXT NOT NULL,
@@ -126,6 +169,66 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
 """
 
 
+def rebuild_history_from_current_state(conn: sqlite3.Connection) -> None:
+    """Rebuild baseline history tables from the current (non-historical) state.
+
+    Used after an import and when opening a database created without history. Past
+    days cannot be recovered, so the present state is recorded at the days it is
+    known to have started: each deployment's values from day 0, its packages from
+    its last scan day and each open exposure from its opened day.
+    """
+    conn.execute("DELETE FROM exposure_log")
+    conn.execute("DELETE FROM deployment_scans")
+    conn.execute("DELETE FROM deployment_history")
+    conn.execute(
+        "INSERT INTO deployment_history (deployment_id, day, criticality, windows_json) "
+        "SELECT deployment_id, 0, criticality, windows_json FROM deployments "
+        "ORDER BY deployment_id"
+    )
+    conn.execute(
+        "INSERT INTO exposure_log "
+        "(deployment_id, advisory_id, ecosystem, package, opened_day, fix_by, closed_day) "
+        "SELECT deployment_id, advisory_id, ecosystem, package, opened_day, fix_by, NULL "
+        "FROM exposures ORDER BY deployment_id, advisory_id"
+    )
+    deps = conn.execute(
+        "SELECT deployment_id, last_scan_day FROM deployments "
+        "WHERE last_scan_day IS NOT NULL ORDER BY deployment_id"
+    ).fetchall()
+    for dep in deps:
+        pkgs = conn.execute(
+            "SELECT ecosystem, package, version, canon_key FROM deployment_packages "
+            "WHERE deployment_id = ? ORDER BY ecosystem, package",
+            (dep["deployment_id"],),
+        ).fetchall()
+        conn.execute(
+            "INSERT INTO deployment_scans (deployment_id, day, packages_json) "
+            "VALUES (?, ?, ?)",
+            (
+                dep["deployment_id"],
+                int(dep["last_scan_day"]),
+                json.dumps(
+                    [
+                        [r["ecosystem"], r["package"], r["version"], r["canon_key"]]
+                        for r in pkgs
+                    ],
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                ),
+            ),
+        )
+
+
+def rebuild_history_if_missing(conn: sqlite3.Connection) -> None:
+    """Backfill history for a database that predates the history tables."""
+    has_deps = conn.execute("SELECT 1 FROM deployments LIMIT 1").fetchone()
+    if has_deps is None:
+        return
+    has_hist = conn.execute("SELECT 1 FROM deployment_history LIMIT 1").fetchone()
+    if has_hist is None:
+        rebuild_history_from_current_state(conn)
+
+
 @dataclass(frozen=True)
 class Caller:
     caller_id: str
@@ -134,7 +237,7 @@ class Caller:
 
 
 class ExposureStore:
-    """Thread-safe, crash-safe SQLite store for Stage 2 Exposure state."""
+    """Thread-safe, crash-safe SQLite store for Stage 3 Exposure state."""
 
     def __init__(self, data_dir: str) -> None:
         self.data_dir = os.path.abspath(data_dir)
@@ -177,9 +280,19 @@ class ExposureStore:
                         s = stmt.strip()
                         if s:
                             conn.execute(s)
+                    cols = {
+                        r["name"]
+                        for r in conn.execute("PRAGMA table_info(releases)").fetchall()
+                    }
+                    if "requires_json" not in cols:
+                        conn.execute(
+                            "ALTER TABLE releases "
+                            "ADD COLUMN requires_json TEXT NOT NULL DEFAULT '[]'"
+                        )
                     conn.execute(
                         "INSERT OR IGNORE INTO meta (id, highest_accepted_day) VALUES (1, 0)"
                     )
+                    rebuild_history_if_missing(conn)
                     conn.execute("COMMIT")
                 except BaseException:
                     conn.execute("ROLLBACK")

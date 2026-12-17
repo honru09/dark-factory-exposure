@@ -1,4 +1,4 @@
-"""HTTP/1.1 ThreadingHTTPServer for the Exposure Stage 2 backend."""
+"""HTTP/1.1 ThreadingHTTPServer for the Exposure Stage 3 backend."""
 
 from __future__ import annotations
 
@@ -256,6 +256,7 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                 resp = service.handle_get_deployment(
                     deployment_id=dep_id,
                     auth_headers=auth_headers,
+                    raw_query=parsed.query,
                 )
             elif (
                 len(parts) == 4
@@ -303,6 +304,7 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                     raise method_not_allowed()
                 resp = service.handle_get_summary(
                     auth_headers=auth_headers,
+                    raw_query=parsed.query,
                 )
             elif path == "/yanks":
                 if method != "POST":

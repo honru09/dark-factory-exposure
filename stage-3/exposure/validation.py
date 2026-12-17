@@ -1,4 +1,4 @@
-"""Strict request parsing and field validation helpers for Stage 2 (§3, §4, §12)."""
+"""Strict request parsing and field validation helpers for Stage 3 (§3, §4, §12)."""
 
 from __future__ import annotations
 
@@ -21,6 +21,9 @@ ID_RE = re.compile(r"\A[A-Za-z0-9_.:-]{1,64}\Z", re.ASCII)
 POSITIVE_INT_STR_RE = re.compile(r"\A[1-9][0-9]{0,8}\Z", re.ASCII)
 RANGE_REQUIRED_KEYS = {"introduced", "fixed"}
 EXPOSURES_QUERY_KEYS = {"deployment_id", "ecosystem", "limit", "after"}
+REQUIRES_ITEM_KEYS = {"package", "range"}
+MAX_REQUIRES = 10
+AS_OF_RE = re.compile(r"\A(?:0|[1-9][0-9]{0,19})\Z", re.ASCII)
 
 
 def _reject_json_constant(token: str) -> Any:
@@ -204,6 +207,59 @@ def validate_ranges(
     return raw_ranges, parsed_ranges
 
 
+def validate_requires(
+    ecosystem: str, own_package: str, value: Any, field: str = "requires"
+) -> list[dict[str, Any]]:
+    """Validate a release's 0..10 requirements; return them as released (ordered)."""
+    if type(value) is not list or len(value) > MAX_REQUIRES:
+        raise validation_failed(f"Field '{field}' must be a list of at most 10 items")
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(value):
+        if type(item) is not dict:
+            raise validation_failed(f"{field}[{idx}] must be an object")
+        require_exact_keys(item, REQUIRES_ITEM_KEYS, context=f"{field}[{idx}]")
+        pkg = validate_package(item["package"], f"{field}[{idx}].package")
+        if pkg == own_package:
+            raise validation_failed(f"{field}[{idx}].package must not be the release itself")
+        if pkg in seen:
+            raise validation_failed(f"{field}[{idx}].package '{pkg}' is listed twice")
+        seen.add(pkg)
+        rng = item["range"]
+        if type(rng) is not dict:
+            raise validation_failed(f"{field}[{idx}].range must be an object")
+        raw_ranges, _parsed = validate_ranges(ecosystem, [rng], f"{field}[{idx}].range")
+        result.append({"package": pkg, "range": raw_ranges[0]})
+    return result
+
+
+def parse_as_of_values(values: list[str], highest_day: int) -> int:
+    """Validate a collected `as_of` query parameter: exactly one day 0..highest."""
+    if len(values) != 1:
+        raise validation_failed("Query parameter 'as_of' must be given once")
+    raw = values[0]
+    if not AS_OF_RE.match(raw):
+        raise validation_failed("Query parameter 'as_of' must be a non-negative integer")
+    as_of = int(raw)
+    if as_of > highest_day:
+        raise validation_failed(
+            f"Query parameter 'as_of' must be at most the highest accepted day {highest_day}"
+        )
+    return as_of
+
+
+def collect_as_of_only(raw_query: str) -> list[str] | None:
+    """Collect `as_of` values from a query for routes that ignore other parameters.
+
+    Returns None when `as_of` is absent. Unknown parameters stay ignored, as before.
+    """
+    if not raw_query:
+        return None
+    pairs = urllib.parse.parse_qsl(raw_query, keep_blank_values=True)
+    values = [v for k, v in pairs if k == "as_of"]
+    return values or None
+
+
 def parse_stored_ranges(ecosystem: str, ranges_json: str) -> list[ParsedRange]:
     """Decode validated JSON ranges stored in SQLite into ParsedVersion bounds."""
     items = json.loads(ranges_json)
@@ -236,10 +292,14 @@ def sla_days_for_severity(severity: int) -> int:
 
 def parse_exposures_query(
     raw_query: str,
-) -> tuple[str | None, str | None, int, tuple[str, str] | None]:
-    """Strictly validate GET /exposures query parameters (§9 + Stage 2 ecosystem)."""
+) -> tuple[str | None, str | None, int, tuple[str, str] | None, list[str] | None]:
+    """Strictly validate GET /exposures query parameters (§9 + Stage 2/3).
+
+    `as_of` is only collected here (as raw strings); it is validated by the caller
+    after the deployment_id checks, so that 404 outranks an invalid `as_of`.
+    """
     if not raw_query:
-        return None, None, 100, None
+        return None, None, 100, None, None
     try:
         pairs = urllib.parse.parse_qsl(
             raw_query, keep_blank_values=True, strict_parsing=True
@@ -248,7 +308,11 @@ def parse_exposures_query(
         raise validation_failed("Malformed query string") from exc
 
     params: dict[str, str] = {}
+    as_of_values: list[str] = []
     for key, val in pairs:
+        if key == "as_of":
+            as_of_values.append(val)
+            continue
         if key not in EXPOSURES_QUERY_KEYS:
             raise validation_failed(f"Unknown query parameter '{key}'")
         if key in params:
@@ -279,4 +343,4 @@ def parse_exposures_query(
         after_cursor = (parts[0], parts[1])
 
     dep_filter = params.get("deployment_id")
-    return dep_filter, eco_filter, limit, after_cursor
+    return dep_filter, eco_filter, limit, after_cursor, (as_of_values or None)

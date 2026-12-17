@@ -1,4 +1,4 @@
-"""CLI entrypoint for the Exposure Stage 2 HTTP service."""
+"""CLI entrypoint for the Exposure Stage 3 HTTP service."""
 
 from __future__ import annotations
 

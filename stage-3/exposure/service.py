@@ -1,4 +1,4 @@
-"""Stage 2 business logic, ecosystem-scoped API, and strict §4 request pipeline."""
+"""Stage 3 business logic: ecosystems, release requirements, `via`, `as_of`, strict §4 pipeline."""
 
 from __future__ import annotations
 
@@ -16,15 +16,18 @@ from .errors import (
     unauthenticated,
     validation_failed,
 )
+from . import history
 from .planner import compute_plan
 from .state_transfer import (
     apply_validated_import,
     export_snapshot_bytes,
     parse_and_validate_import,
 )
-from .store import Caller, ExposureStore
+from .store import Caller, ExposureStore, rebuild_history_from_current_state
 from .validation import (
     canonical_json,
+    collect_as_of_only,
+    parse_as_of_values,
     parse_exposures_query,
     parse_json_object,
     parse_stored_ranges,
@@ -40,6 +43,7 @@ from .validation import (
     validate_optional_ecosystem,
     validate_package,
     validate_ranges,
+    validate_requires,
     validate_strict_int,
     validate_windows,
 )
@@ -50,7 +54,7 @@ RESET_TEAM_KEYS = {"team_id", "token"}
 RESET_DEPLOYMENT_KEYS = {"deployment_id", "team_id", "criticality", "windows"}
 TOKENS_ALLOWED_KEYS = {"day", "token", "role", "team_id"}
 RELEASES_REQUIRED_KEYS = {"package", "version", "day"}
-RELEASES_OPTIONAL_KEYS = {"ecosystem"}
+RELEASES_OPTIONAL_KEYS = {"ecosystem", "requires"}
 ADVISORIES_REQUIRED_KEYS = {
     "advisory_id",
     "package",
@@ -102,7 +106,7 @@ def _extract_bearer_token(auth_headers: list[str] | None) -> str:
 
 
 class ExposureService:
-    """Implements Stage 2 endpoints with strict §4 validation ordering."""
+    """Implements Stage 3 endpoints with strict §4 validation ordering."""
 
     def __init__(self, store: ExposureStore) -> None:
         self.store = store
@@ -189,6 +193,9 @@ class ExposureService:
         with self.store.write_transaction() as conn:
             conn.execute("DELETE FROM plans")
             conn.execute("DELETE FROM freezes")
+            conn.execute("DELETE FROM exposure_log")
+            conn.execute("DELETE FROM deployment_scans")
+            conn.execute("DELETE FROM deployment_history")
             conn.execute("DELETE FROM exposures")
             conn.execute("DELETE FROM deployment_packages")
             conn.execute("DELETE FROM advisories")
@@ -211,6 +218,11 @@ class ExposureService:
                 "INSERT INTO deployments (deployment_id, team_id, criticality, windows_json, last_scan_day) "
                 "VALUES (?, ?, ?, ?, NULL)",
                 deployments,
+            )
+            conn.executemany(
+                "INSERT INTO deployment_history "
+                "(deployment_id, day, criticality, windows_json) VALUES (?, 0, ?, ?)",
+                [(d[0], d[2], d[3]) for d in deployments],
             )
 
             callers = [
@@ -239,6 +251,7 @@ class ExposureService:
         validated = parse_and_validate_import(raw_body)
         with self.store.write_transaction() as conn:
             apply_validated_import(conn, validated)
+            rebuild_history_from_current_state(conn)
         return HttpResponse(status=204, body=None)
 
     # --- Strict §4 authenticated mutating pipeline ---
@@ -446,7 +459,7 @@ class ExposureService:
     ) -> HttpResponse:
         def _validate(
             obj: dict[str, Any],
-        ) -> tuple[int, tuple[str, str, ParsedVersion, int]]:
+        ) -> tuple[int, tuple[str, str, ParsedVersion, int, list[dict[str, Any]]]]:
             require_keys_with_optional(
                 obj,
                 RELEASES_REQUIRED_KEYS,
@@ -457,15 +470,20 @@ class ExposureService:
             package = validate_package(obj["package"])
             parsed_ver = parse_version(ecosystem, obj["version"], "version")
             day = validate_day(obj["day"])
-            return day, (ecosystem, package, parsed_ver, day)
+            requires = (
+                validate_requires(ecosystem, package, obj["requires"])
+                if "requires" in obj
+                else []
+            )
+            return day, (ecosystem, package, parsed_ver, day, requires)
 
         def _domain(
             conn: sqlite3.Connection,
             _caller: Caller,
             _path_ctx: Any,
-            data: tuple[str, str, ParsedVersion, int],
+            data: tuple[str, str, ParsedVersion, int, list[dict[str, Any]]],
         ) -> tuple[int, dict[str, Any]]:
-            ecosystem, package, parsed_ver, day = data
+            ecosystem, package, parsed_ver, day, requires = data
             exists = conn.execute(
                 "SELECT 1 FROM releases WHERE ecosystem = ? AND package = ? AND canon_key = ?",
                 (ecosystem, package, parsed_ver.canon_key),
@@ -476,9 +494,17 @@ class ExposureService:
                     f"Release {ecosystem} {package} {parsed_ver.text} already exists",
                 )
             conn.execute(
-                "INSERT INTO releases (ecosystem, package, canon_key, version, day) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (ecosystem, package, parsed_ver.canon_key, parsed_ver.text, day),
+                "INSERT INTO releases "
+                "(ecosystem, package, canon_key, version, day, requires_json) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    ecosystem,
+                    package,
+                    parsed_ver.canon_key,
+                    parsed_ver.text,
+                    day,
+                    json.dumps(requires, separators=(",", ":"), ensure_ascii=False),
+                ),
             )
             return 201, {
                 "release": {
@@ -486,6 +512,7 @@ class ExposureService:
                     "package": package,
                     "version": parsed_ver.text,
                     "day": day,
+                    "requires": requires,
                 }
             }
 
@@ -518,6 +545,20 @@ class ExposureService:
             if caller.role not in allowed_roles:
                 raise forbidden()
             return handler(conn, caller)
+
+    def _resolve_as_of(
+        self, conn: sqlite3.Connection, values: list[str] | None
+    ) -> int | None:
+        """Validate `as_of` (422 unless one day 0..highest). None means "now".
+
+        `as_of` equal to the highest accepted day is the live view by definition, so it
+        is served by the live path and is identical to a request without `as_of`.
+        """
+        if values is None:
+            return None
+        highest = self.store.get_highest_accepted_day(conn)
+        as_of = parse_as_of_values(values, highest)
+        return None if as_of == highest else as_of
 
     @staticmethod
     def _serialize_advisory(row: sqlite3.Row) -> dict[str, Any]:
@@ -652,6 +693,12 @@ class ExposureService:
             if new_exposures:
                 conn.executemany(
                     "INSERT INTO exposures "
+                    "(deployment_id, advisory_id, ecosystem, package, opened_day, fix_by) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    new_exposures,
+                )
+                conn.executemany(
+                    "INSERT INTO exposure_log "
                     "(deployment_id, advisory_id, ecosystem, package, opened_day, fix_by) "
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     new_exposures,
@@ -1047,6 +1094,24 @@ class ExposureService:
                 "UPDATE deployments SET last_scan_day = ? WHERE deployment_id = ?",
                 (day, dep_id),
             )
+            conn.execute(
+                "INSERT INTO deployment_scans (deployment_id, day, packages_json) "
+                "VALUES (?, ?, ?)",
+                (
+                    dep_id,
+                    day,
+                    json.dumps(
+                        [
+                            [eco, pkg, pv.text, pv.canon_key]
+                            for eco, pkg, pv in sorted(
+                                parsed_pkgs, key=lambda t: (t[0], t[1])
+                            )
+                        ],
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
 
             by_eco: dict[str, dict[str, ParsedVersion]] = {}
             for eco, pkg, pv in parsed_pkgs:
@@ -1086,24 +1151,36 @@ class ExposureService:
                     "DELETE FROM exposures WHERE deployment_id = ? AND advisory_id = ?",
                     [(dep_id, adv_id) for adv_id in to_close],
                 )
+                conn.executemany(
+                    "UPDATE exposure_log SET closed_day = ? "
+                    "WHERE deployment_id = ? AND advisory_id = ? AND closed_day IS NULL",
+                    [(day, dep_id, adv_id) for adv_id in to_close],
+                )
 
             to_open = matching_ids - existing_ids
             if to_open:
+                open_rows = [
+                    (
+                        dep_id,
+                        adv_id,
+                        matching[adv_id][0],
+                        matching[adv_id][1],
+                        day,
+                        str(day + sla_days_for_severity(matching[adv_id][2])),
+                    )
+                    for adv_id in sorted(to_open)
+                ]
                 conn.executemany(
                     "INSERT INTO exposures "
                     "(deployment_id, advisory_id, ecosystem, package, opened_day, fix_by) "
                     "VALUES (?, ?, ?, ?, ?, ?)",
-                    [
-                        (
-                            dep_id,
-                            adv_id,
-                            matching[adv_id][0],
-                            matching[adv_id][1],
-                            day,
-                            str(day + sla_days_for_severity(matching[adv_id][2])),
-                        )
-                        for adv_id in to_open
-                    ],
+                    open_rows,
+                )
+                conn.executemany(
+                    "INSERT INTO exposure_log "
+                    "(deployment_id, advisory_id, ecosystem, package, opened_day, fix_by) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    open_rows,
                 )
 
             return 200, {"deployment": self._serialize_deployment(conn, dep_id)}
@@ -1127,6 +1204,7 @@ class ExposureService:
         *,
         deployment_id: str,
         auth_headers: list[str] | None,
+        raw_query: str = "",
     ) -> HttpResponse:
         def _run(conn: sqlite3.Connection, caller: Caller) -> HttpResponse:
             dep = conn.execute(
@@ -1137,9 +1215,12 @@ class ExposureService:
                 raise not_found(f"Unknown deployment_id '{deployment_id}'")
             if caller.role == "team" and dep["team_id"] != caller.team_id:
                 raise not_found(f"Unknown deployment_id '{deployment_id}'")
-            return HttpResponse.json(
-                200, {"deployment": self._serialize_deployment(conn, deployment_id)}
-            )
+            as_of = self._resolve_as_of(conn, collect_as_of_only(raw_query))
+            if as_of is None:
+                payload = self._serialize_deployment(conn, deployment_id)
+            else:
+                payload = history.deployment_as_of(conn, deployment_id, as_of)
+            return HttpResponse.json(200, {"deployment": payload})
 
         return self.execute_read(
             auth_headers=auth_headers,
@@ -1169,7 +1250,7 @@ class ExposureService:
 
         def _validate(
             obj: dict[str, Any],
-        ) -> tuple[int, tuple[int | None, list[int] | None]]:
+        ) -> tuple[int, tuple[int | None, list[int] | None, int]]:
             reject_extra_keys(obj, CHANGES_ALLOWED_KEYS, context="changes body")
             if "day" not in obj:
                 raise validation_failed("Missing required field 'day'")
@@ -1184,15 +1265,15 @@ class ExposureService:
                 validate_criticality(obj["criticality"]) if has_crit else None
             )
             windows = validate_windows(obj["windows"]) if has_win else None
-            return day, (criticality, windows)
+            return day, (criticality, windows, day)
 
         def _domain(
             conn: sqlite3.Connection,
             _caller: Caller,
             dep_id: str,
-            data: tuple[int | None, list[int] | None],
+            data: tuple[int | None, list[int] | None, int],
         ) -> tuple[int, dict[str, Any]]:
-            criticality, windows = data
+            criticality, windows, change_day = data
             if criticality is not None and windows is not None:
                 conn.execute(
                     "UPDATE deployments SET criticality = ?, windows_json = ? "
@@ -1210,6 +1291,16 @@ class ExposureService:
                     "UPDATE deployments SET windows_json = ? WHERE deployment_id = ?",
                     (json.dumps(windows), dep_id),
                 )
+            now = conn.execute(
+                "SELECT criticality, windows_json FROM deployments "
+                "WHERE deployment_id = ?",
+                (dep_id,),
+            ).fetchone()
+            conn.execute(
+                "INSERT INTO deployment_history "
+                "(deployment_id, day, criticality, windows_json) VALUES (?, ?, ?, ?)",
+                (dep_id, change_day, int(now["criticality"]), now["windows_json"]),
+            )
             return 200, {"deployment": self._serialize_deployment(conn, dep_id)}
 
         return self.execute_mutating(
@@ -1233,9 +1324,13 @@ class ExposureService:
         auth_headers: list[str] | None,
     ) -> HttpResponse:
         def _run(conn: sqlite3.Connection, caller: Caller) -> HttpResponse:
-            dep_filter, eco_filter, limit, after_cursor = parse_exposures_query(
-                raw_query
-            )
+            (
+                dep_filter,
+                eco_filter,
+                limit,
+                after_cursor,
+                as_of_values,
+            ) = parse_exposures_query(raw_query)
 
             if dep_filter is not None:
                 dep = conn.execute(
@@ -1247,8 +1342,15 @@ class ExposureService:
                 if caller.role == "team" and dep["team_id"] != caller.team_id:
                     raise not_found(f"Unknown deployment_id '{dep_filter}'")
 
+            as_of = self._resolve_as_of(conn, as_of_values)
+
             where_clauses: list[str] = []
             params: list[Any] = []
+            if as_of is not None:
+                where_clauses.append(
+                    "e.opened_day <= ? AND (e.closed_day IS NULL OR e.closed_day > ?)"
+                )
+                params.extend([as_of, as_of])
             if caller.role == "team":
                 where_clauses.append("d.team_id = ?")
                 params.append(caller.team_id)
@@ -1267,49 +1369,63 @@ class ExposureService:
             where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
             params.append(limit + 1)
 
-            rows = conn.execute(
-                f"""
-                SELECT
-                    e.deployment_id,
-                    e.advisory_id,
-                    e.ecosystem,
-                    e.package,
-                    dp.version,
-                    e.opened_day,
-                    e.fix_by,
-                    a.exploited_day
-                FROM exposures e
-                JOIN deployments d ON d.deployment_id = e.deployment_id
-                JOIN deployment_packages dp
-                    ON dp.deployment_id = e.deployment_id
-                   AND dp.ecosystem = e.ecosystem
-                   AND dp.package = e.package
-                JOIN advisories a ON a.advisory_id = e.advisory_id
-                {where_sql}
-                ORDER BY e.deployment_id ASC, e.advisory_id ASC
-                LIMIT ?
-                """,
-                params,
-            ).fetchall()
+            if as_of is None:
+                rows = conn.execute(
+                    f"""
+                    SELECT
+                        e.deployment_id,
+                        e.advisory_id,
+                        e.ecosystem,
+                        e.package,
+                        e.opened_day,
+                        e.fix_by,
+                        a.exploited_day
+                    FROM exposures e
+                    JOIN deployments d ON d.deployment_id = e.deployment_id
+                    JOIN advisories a ON a.advisory_id = e.advisory_id
+                    {where_sql}
+                    ORDER BY e.deployment_id ASC, e.advisory_id ASC
+                    LIMIT ?
+                    """,
+                    params,
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"""
+                    SELECT
+                        e.deployment_id,
+                        e.advisory_id,
+                        e.ecosystem,
+                        e.package,
+                        e.opened_day,
+                        e.fix_by,
+                        a.exploited_day
+                    FROM exposure_log e
+                    JOIN deployments d ON d.deployment_id = e.deployment_id
+                    JOIN advisories a ON a.advisory_id = e.advisory_id
+                    {where_sql}
+                    ORDER BY e.deployment_id ASC, e.advisory_id ASC
+                    LIMIT ?
+                    """,
+                    params,
+                ).fetchall()
 
             has_more = len(rows) > limit
             page = rows[:limit]
             highest_day = self.store.get_highest_accepted_day(conn)
+            day_view = highest_day if as_of is None else as_of
 
-            exposures = [
-                {
-                    "deployment_id": r["deployment_id"],
-                    "advisory_id": r["advisory_id"],
-                    "ecosystem": r["ecosystem"],
-                    "package": r["package"],
-                    "version": r["version"],
-                    "opened_day": int(r["opened_day"]),
-                    "fix_by": int(r["fix_by"]),
-                    "exploited": r["exploited_day"] is not None,
-                    "overdue": highest_day > int(r["fix_by"]),
-                }
-                for r in page
-            ]
+            dep_ids = sorted({r["deployment_id"] for r in page})
+            running_by_dep, via_by_dep = history.via_for_deployments(
+                conn, dep_ids, as_of
+            )
+            exposures = []
+            for r in page:
+                key = (r["ecosystem"], r["package"])
+                running = running_by_dep[r["deployment_id"]]
+                version = running[key][0] if key in running else ""
+                via = via_by_dep[r["deployment_id"]].get(key, [])
+                exposures.append(history.exposure_dict(r, version, via, day_view))
             return HttpResponse.json(
                 200, {"exposures": exposures, "has_more": has_more}
             )
@@ -1326,8 +1442,12 @@ class ExposureService:
         self,
         *,
         auth_headers: list[str] | None,
+        raw_query: str = "",
     ) -> HttpResponse:
         def _run(conn: sqlite3.Connection, _caller: Caller) -> HttpResponse:
+            as_of = self._resolve_as_of(conn, collect_as_of_only(raw_query))
+            if as_of is not None:
+                return HttpResponse.json(200, history.summary_as_of(conn, as_of))
             d = self.store.get_highest_accepted_day(conn)
             d_str = str(d)
             d_len = len(d_str)
@@ -1375,201 +1495,4 @@ class ExposureService:
             auth_headers=auth_headers,
             allowed_roles={"ops"},
             handler=_run,
-        )
-
-    # --- POST /yanks (Stage 2) ---
-
-    def handle_post_yanks(
-        self,
-        *,
-        path: str,
-        auth_headers: list[str] | None,
-        idempotency_headers: list[str] | None,
-        raw_body: bytes,
-    ) -> HttpResponse:
-        def _validate(
-            obj: dict[str, Any],
-        ) -> tuple[int, tuple[str, str, ParsedVersion, int]]:
-            require_keys_with_optional(
-                obj,
-                YANKS_REQUIRED_KEYS,
-                YANKS_OPTIONAL_KEYS,
-                context="yanks body",
-            )
-            ecosystem = validate_optional_ecosystem(obj)
-            package = validate_package(obj["package"])
-            parsed_ver = parse_version(ecosystem, obj["version"], "version")
-            day = validate_day(obj["day"])
-            return day, (ecosystem, package, parsed_ver, day)
-
-        def _domain(
-            conn: sqlite3.Connection,
-            _caller: Caller,
-            _path_ctx: Any,
-            data: tuple[str, str, ParsedVersion, int],
-        ) -> tuple[int, dict[str, Any]]:
-            ecosystem, package, parsed_ver, day = data
-            row = conn.execute(
-                "SELECT version, yanked_day FROM releases "
-                "WHERE ecosystem = ? AND package = ? AND canon_key = ?",
-                (ecosystem, package, parsed_ver.canon_key),
-            ).fetchone()
-            if row is None:
-                raise conflict(
-                    "unknown_release",
-                    f"Release {ecosystem} {package} {parsed_ver.text} has not been published",
-                )
-            if row["yanked_day"] is not None:
-                raise conflict(
-                    "already_yanked",
-                    f"Release {ecosystem} {package} {row['version']} is already yanked",
-                )
-            conn.execute(
-                "UPDATE releases SET yanked_day = ? "
-                "WHERE ecosystem = ? AND package = ? AND canon_key = ?",
-                (day, ecosystem, package, parsed_ver.canon_key),
-            )
-            return 200, {
-                "yank": {
-                    "ecosystem": ecosystem,
-                    "package": package,
-                    "version": row["version"],
-                    "day": day,
-                }
-            }
-
-        return self.execute_mutating(
-            method="POST",
-            path=path,
-            auth_headers=auth_headers,
-            idempotency_headers=idempotency_headers,
-            raw_body=raw_body,
-            allowed_roles={"feed"},
-            resolve_path_ids=None,
-            validate_body=_validate,
-            execute_domain=_domain,
-        )
-
-    # --- POST /freezes (Stage 2) ---
-
-    def handle_post_freezes(
-        self,
-        *,
-        path: str,
-        auth_headers: list[str] | None,
-        idempotency_headers: list[str] | None,
-        raw_body: bytes,
-    ) -> HttpResponse:
-        def _validate(
-            obj: dict[str, Any],
-        ) -> tuple[int, tuple[str, int, int, int]]:
-            require_exact_keys(obj, FREEZES_REQUIRED_KEYS, context="freezes body")
-            deployment_id = validate_id(obj["deployment_id"], "deployment_id")
-            day = validate_day(obj["day"], "day")
-            from_day = validate_day(obj["from"], "from")
-            until_day = validate_day(obj["until"], "until")
-            if from_day < day:
-                raise validation_failed("Field 'from' must be at least 'day'")
-            if until_day < from_day:
-                raise validation_failed("Field 'until' must be at least 'from'")
-            return day, (deployment_id, from_day, until_day, day)
-
-        def _domain(
-            conn: sqlite3.Connection,
-            caller: Caller,
-            _path_ctx: Any,
-            data: tuple[str, int, int, int],
-        ) -> tuple[int, dict[str, Any]]:
-            deployment_id, from_day, until_day, day = data
-            dep = conn.execute(
-                "SELECT team_id FROM deployments WHERE deployment_id = ?",
-                (deployment_id,),
-            ).fetchone()
-            if dep is None:
-                raise not_found(f"Unknown deployment_id '{deployment_id}'")
-            if caller.role == "team" and dep["team_id"] != caller.team_id:
-                raise not_found(f"Unknown deployment_id '{deployment_id}'")
-            conn.execute(
-                "INSERT INTO freezes (deployment_id, from_day, until_day, day) "
-                "VALUES (?, ?, ?, ?)",
-                (deployment_id, from_day, until_day, day),
-            )
-            return 201, {
-                "freeze": {
-                    "deployment_id": deployment_id,
-                    "from": from_day,
-                    "until": until_day,
-                    "day": day,
-                }
-            }
-
-        return self.execute_mutating(
-            method="POST",
-            path=path,
-            auth_headers=auth_headers,
-            idempotency_headers=idempotency_headers,
-            raw_body=raw_body,
-            allowed_roles={"team", "ops"},
-            resolve_path_ids=None,
-            validate_body=_validate,
-            execute_domain=_domain,
-        )
-
-    # --- POST /plans (Stage 2 shared-slot, freeze-aware, yank-aware) ---
-
-    def handle_post_plans(
-        self,
-        *,
-        path: str,
-        auth_headers: list[str] | None,
-        idempotency_headers: list[str] | None,
-        raw_body: bytes,
-    ) -> HttpResponse:
-        def _validate(obj: dict[str, Any]) -> tuple[int, tuple[int, int]]:
-            require_exact_keys(obj, PLANS_REQUIRED_KEYS, context="plans body")
-            day = validate_day(obj["day"])
-            slots = validate_strict_int(obj["slots"], "slots", min_val=0, max_val=1000)
-            return day, (day, slots)
-
-        def _domain(
-            conn: sqlite3.Connection,
-            _caller: Caller,
-            _path_ctx: Any,
-            data: tuple[int, int],
-        ) -> tuple[int, dict[str, Any]]:
-            day, slots = data
-            exists = conn.execute(
-                "SELECT 1 FROM plans WHERE day = ?", (day,)
-            ).fetchone()
-            if exists is not None:
-                raise conflict(
-                    "already_planned", f"A plan already exists for day {day}"
-                )
-
-            upgrades = compute_plan(conn, day, slots)
-            upgrades_json = json.dumps(
-                upgrades, separators=(",", ":"), ensure_ascii=False
-            )
-            conn.execute(
-                "INSERT INTO plans (day, slots, upgrades_json) VALUES (?, ?, ?)",
-                (day, slots, upgrades_json),
-            )
-            return 201, {
-                "plan": {
-                    "day": day,
-                    "slots": slots,
-                    "upgrades": upgrades,
-                }
-            }
-
-        return self.execute_mutating(
-            method="POST",
-            path=path,
-            auth_headers=auth_headers,
-            idempotency_headers=idempotency_headers,
-            raw_body=raw_body,
-            allowed_roles={"ops"},
-            resolve_path_ids=None,
-            validate_body=_validate,
-            execute_domain=_domain,
         )

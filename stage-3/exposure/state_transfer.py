@@ -942,6 +942,9 @@ def apply_validated_import(
     # Delete children before parents to satisfy foreign_keys=ON.
     conn.execute("DELETE FROM plans")
     conn.execute("DELETE FROM freezes")
+    conn.execute("DELETE FROM exposure_log")
+    conn.execute("DELETE FROM deployment_scans")
+    conn.execute("DELETE FROM deployment_history")
     conn.execute("DELETE FROM exposures")
     conn.execute("DELETE FROM deployment_packages")
     conn.execute("DELETE FROM advisories")
