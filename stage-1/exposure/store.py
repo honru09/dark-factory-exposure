@@ -85,7 +85,7 @@ class ExposureStore:
         self._local = threading.local()
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, set_wal: bool = False) -> sqlite3.Connection:
         conn = sqlite3.connect(
             self.db_path,
             timeout=30.0,
@@ -93,22 +93,24 @@ class ExposureStore:
             check_same_thread=True,
         )
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        if set_wal:
+            conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA synchronous = FULL;")
         conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA busy_timeout = 5000;")
         return conn
 
     def _get_conn(self) -> sqlite3.Connection:
         conn: sqlite3.Connection | None = getattr(self._local, "conn", None)
         if conn is None:
-            conn = self._connect()
+            conn = self._connect(set_wal=False)
             self._local.conn = conn
         return conn
 
     def _init_db(self) -> None:
         with self._write_lock:
-            conn = self._get_conn()
+            conn = self._connect(set_wal=True)
+            self._local.conn = conn
             conn.execute("BEGIN IMMEDIATE")
             try:
                 for stmt in SCHEMA_SQL.strip().split(";"):
