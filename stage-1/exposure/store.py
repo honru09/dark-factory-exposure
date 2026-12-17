@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS exposures (
     advisory_id TEXT NOT NULL REFERENCES advisories(advisory_id),
     package TEXT NOT NULL,
     opened_day INTEGER NOT NULL,
-    fix_by INTEGER NOT NULL,
+    fix_by TEXT NOT NULL,
     PRIMARY KEY (deployment_id, advisory_id)
 );
 

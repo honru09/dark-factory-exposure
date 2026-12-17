@@ -1003,7 +1003,83 @@ def run_checks() -> None:
             )
             assert st == 200 and body["deployment"]["criticality"] == 5
 
-            # 12. POST /_test/reset wipes all S1.2 tables cleanly
+            # 12. Regression: exact fix_by arithmetic & storage at MAX_INT64 boundary (advisory-opened & scan-opened + SIGKILL)
+            reset_fixture(port)
+            max_day = (1 << 63) - 1
+            publish_release(port, "libz", "1.0.0", day=0, key="max-rel-1")
+            st, body = json_request(
+                port,
+                "POST",
+                "/deployments/d1/scans",
+                {"day": 0, "packages": [{"package": "libz", "version": "1.0.0"}]},
+                token="scan-tok",
+                idem_key="max-scan-d1",
+            )
+            assert st == 200
+            st, body = json_request(
+                port,
+                "POST",
+                "/advisories",
+                {
+                    "advisory_id": "A-MAX-ADV",
+                    "package": "libz",
+                    "ranges": [{"introduced": None, "fixed": None}],
+                    "severity": 10,
+                    "likelihood": 0,
+                    "day": max_day,
+                },
+                token="feed-tok",
+                idem_key="max-adv-1",
+            )
+            assert st == 201
+            st, body = json_request(
+                port,
+                "POST",
+                "/advisories",
+                {
+                    "advisory_id": "A-MAX-SCAN",
+                    "package": "libz",
+                    "ranges": [{"introduced": None, "fixed": None}],
+                    "severity": 95,
+                    "likelihood": 0,
+                    "day": max_day,
+                },
+                token="feed-tok",
+                idem_key="max-adv-2",
+            )
+            assert st == 201
+            st, body = json_request(
+                port,
+                "POST",
+                "/deployments/d2/scans",
+                {"day": max_day, "packages": [{"package": "libz", "version": "1.0.0"}]},
+                token="scan-tok",
+                idem_key="max-scan-d2",
+            )
+            assert st == 200
+
+            stop_server(proc, sig=signal.SIGKILL)
+            port = find_free_port()
+            proc = start_server(port, tmpdir)
+
+            st, body = json_request(port, "GET", "/exposures", token="ops-tok")
+            assert st == 200
+            max_exps = {(e["deployment_id"], e["advisory_id"]): e for e in body["exposures"]}
+            assert max_exps[("d1", "A-MAX-ADV")]["fix_by"] == max_day + 180, (
+                f"exact fix_by corrupted: {max_exps[('d1', 'A-MAX-ADV')]}"
+            )
+            assert max_exps[("d1", "A-MAX-ADV")]["overdue"] is False
+            assert max_exps[("d2", "A-MAX-SCAN")]["fix_by"] == max_day + 7, (
+                f"exact scan-opened fix_by corrupted: {max_exps[('d2', 'A-MAX-SCAN')]}"
+            )
+            assert max_exps[("d2", "A-MAX-SCAN")]["overdue"] is False
+
+            st, body = json_request(port, "GET", "/summary", token="ops-tok")
+            assert st == 200 and body["day"] == max_day and body["overdue"] == 0, (
+                f"MAX_INT64 summary mismatch: {body}"
+            )
+
+            # 13. POST /_test/reset wipes all S1.2 tables cleanly
             reset_fixture(port)
             st, body = json_request(port, "GET", "/summary", token="ops-tok")
             assert st == 200 and body == {
