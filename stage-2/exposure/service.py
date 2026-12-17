@@ -15,6 +15,7 @@ from .errors import (
     unauthenticated,
     validation_failed,
 )
+from .planner import compute_plan
 from .store import Caller, ExposureStore
 from .validation import (
     canonical_json,
@@ -58,6 +59,10 @@ SCANS_REQUIRED_KEYS = {"day", "packages"}
 SCAN_PACKAGE_REQUIRED_KEYS = {"package", "version"}
 SCAN_PACKAGE_OPTIONAL_KEYS = {"ecosystem"}
 CHANGES_ALLOWED_KEYS = {"day", "criticality", "windows"}
+YANKS_REQUIRED_KEYS = {"package", "version", "day"}
+YANKS_OPTIONAL_KEYS = {"ecosystem"}
+FREEZES_REQUIRED_KEYS = {"deployment_id", "from", "until", "day"}
+PLANS_REQUIRED_KEYS = {"day", "slots"}
 
 
 @dataclass(frozen=True)
@@ -169,6 +174,8 @@ class ExposureService:
             deployments.append((dep_id, dep_team, criticality, json.dumps(windows)))
 
         with self.store.write_transaction() as conn:
+            conn.execute("DELETE FROM plans")
+            conn.execute("DELETE FROM freezes")
             conn.execute("DELETE FROM exposures")
             conn.execute("DELETE FROM deployment_packages")
             conn.execute("DELETE FROM advisories")
@@ -732,6 +739,203 @@ class ExposureService:
             handler=_run,
         )
 
+    # --- POST /yanks (Stage 2) ---
+
+    def handle_post_yanks(
+        self,
+        *,
+        path: str,
+        auth_headers: list[str] | None,
+        idempotency_headers: list[str] | None,
+        raw_body: bytes,
+    ) -> HttpResponse:
+        def _validate(
+            obj: dict[str, Any],
+        ) -> tuple[int, tuple[str, str, ParsedVersion, int]]:
+            require_keys_with_optional(
+                obj,
+                YANKS_REQUIRED_KEYS,
+                YANKS_OPTIONAL_KEYS,
+                context="yanks body",
+            )
+            ecosystem = validate_optional_ecosystem(obj)
+            package = validate_package(obj["package"])
+            parsed_ver = parse_version(ecosystem, obj["version"], "version")
+            day = validate_day(obj["day"])
+            return day, (ecosystem, package, parsed_ver, day)
+
+        def _domain(
+            conn: sqlite3.Connection,
+            _caller: Caller,
+            _path_ctx: Any,
+            data: tuple[str, str, ParsedVersion, int],
+        ) -> tuple[int, dict[str, Any]]:
+            ecosystem, package, parsed_ver, day = data
+            row = conn.execute(
+                "SELECT version, yanked_day FROM releases "
+                "WHERE ecosystem = ? AND package = ? AND canon_key = ?",
+                (ecosystem, package, parsed_ver.canon_key),
+            ).fetchone()
+            if row is None:
+                raise conflict(
+                    "unknown_release",
+                    f"Release {ecosystem} {package} {parsed_ver.text} has not been published",
+                )
+            if row["yanked_day"] is not None:
+                raise conflict(
+                    "already_yanked",
+                    f"Release {ecosystem} {package} {row['version']} is already yanked",
+                )
+            conn.execute(
+                "UPDATE releases SET yanked_day = ? "
+                "WHERE ecosystem = ? AND package = ? AND canon_key = ?",
+                (day, ecosystem, package, parsed_ver.canon_key),
+            )
+            return 200, {
+                "yank": {
+                    "ecosystem": ecosystem,
+                    "package": package,
+                    "version": row["version"],
+                    "day": day,
+                }
+            }
+
+        return self.execute_mutating(
+            method="POST",
+            path=path,
+            auth_headers=auth_headers,
+            idempotency_headers=idempotency_headers,
+            raw_body=raw_body,
+            allowed_roles={"feed"},
+            resolve_path_ids=None,
+            validate_body=_validate,
+            execute_domain=_domain,
+        )
+
+    # --- POST /freezes (Stage 2) ---
+
+    def handle_post_freezes(
+        self,
+        *,
+        path: str,
+        auth_headers: list[str] | None,
+        idempotency_headers: list[str] | None,
+        raw_body: bytes,
+    ) -> HttpResponse:
+        def _validate(
+            obj: dict[str, Any],
+        ) -> tuple[int, tuple[str, int, int, int]]:
+            require_exact_keys(obj, FREEZES_REQUIRED_KEYS, context="freezes body")
+            deployment_id = validate_id(obj["deployment_id"], "deployment_id")
+            day = validate_day(obj["day"], "day")
+            from_day = validate_day(obj["from"], "from")
+            until_day = validate_day(obj["until"], "until")
+            if from_day < day:
+                raise validation_failed("Field 'from' must be at least 'day'")
+            if until_day < from_day:
+                raise validation_failed("Field 'until' must be at least 'from'")
+            return day, (deployment_id, from_day, until_day, day)
+
+        def _domain(
+            conn: sqlite3.Connection,
+            caller: Caller,
+            _path_ctx: Any,
+            data: tuple[str, int, int, int],
+        ) -> tuple[int, dict[str, Any]]:
+            deployment_id, from_day, until_day, day = data
+            dep = conn.execute(
+                "SELECT team_id FROM deployments WHERE deployment_id = ?",
+                (deployment_id,),
+            ).fetchone()
+            if dep is None:
+                raise not_found(f"Unknown deployment_id '{deployment_id}'")
+            if caller.role == "team" and dep["team_id"] != caller.team_id:
+                raise not_found(f"Unknown deployment_id '{deployment_id}'")
+            conn.execute(
+                "INSERT INTO freezes (deployment_id, from_day, until_day, day) "
+                "VALUES (?, ?, ?, ?)",
+                (deployment_id, from_day, until_day, day),
+            )
+            return 201, {
+                "freeze": {
+                    "deployment_id": deployment_id,
+                    "from": from_day,
+                    "until": until_day,
+                    "day": day,
+                }
+            }
+
+        return self.execute_mutating(
+            method="POST",
+            path=path,
+            auth_headers=auth_headers,
+            idempotency_headers=idempotency_headers,
+            raw_body=raw_body,
+            allowed_roles={"team", "ops"},
+            resolve_path_ids=None,
+            validate_body=_validate,
+            execute_domain=_domain,
+        )
+
+    # --- POST /plans (Stage 2 shared-slot, freeze-aware, yank-aware) ---
+
+    def handle_post_plans(
+        self,
+        *,
+        path: str,
+        auth_headers: list[str] | None,
+        idempotency_headers: list[str] | None,
+        raw_body: bytes,
+    ) -> HttpResponse:
+        def _validate(obj: dict[str, Any]) -> tuple[int, tuple[int, int]]:
+            require_exact_keys(obj, PLANS_REQUIRED_KEYS, context="plans body")
+            day = validate_day(obj["day"])
+            slots = validate_strict_int(obj["slots"], "slots", min_val=0, max_val=1000)
+            return day, (day, slots)
+
+        def _domain(
+            conn: sqlite3.Connection,
+            _caller: Caller,
+            _path_ctx: Any,
+            data: tuple[int, int],
+        ) -> tuple[int, dict[str, Any]]:
+            day, slots = data
+            exists = conn.execute(
+                "SELECT 1 FROM plans WHERE day = ?", (day,)
+            ).fetchone()
+            if exists is not None:
+                raise conflict(
+                    "already_planned", f"A plan already exists for day {day}"
+                )
+
+            upgrades = compute_plan(conn, day, slots)
+            upgrades_json = json.dumps(
+                upgrades, separators=(",", ":"), ensure_ascii=False
+            )
+            conn.execute(
+                "INSERT INTO plans (day, slots, upgrades_json) VALUES (?, ?, ?)",
+                (day, slots, upgrades_json),
+            )
+            return 201, {
+                "plan": {
+                    "day": day,
+                    "slots": slots,
+                    "upgrades": upgrades,
+                }
+            }
+
+        return self.execute_mutating(
+            method="POST",
+            path=path,
+            auth_headers=auth_headers,
+            idempotency_headers=idempotency_headers,
+            raw_body=raw_body,
+            allowed_roles={"ops"},
+            resolve_path_ids=None,
+            validate_body=_validate,
+            execute_domain=_domain,
+        )
+
     # --- POST /deployments/{deployment_id}/scans (§8, §9 + Stage 2 Ecosystems) ---
 
     def handle_post_deployment_scans(
@@ -1147,4 +1351,201 @@ class ExposureService:
             auth_headers=auth_headers,
             allowed_roles={"ops"},
             handler=_run,
+        )
+
+    # --- POST /yanks (Stage 2) ---
+
+    def handle_post_yanks(
+        self,
+        *,
+        path: str,
+        auth_headers: list[str] | None,
+        idempotency_headers: list[str] | None,
+        raw_body: bytes,
+    ) -> HttpResponse:
+        def _validate(
+            obj: dict[str, Any],
+        ) -> tuple[int, tuple[str, str, ParsedVersion, int]]:
+            require_keys_with_optional(
+                obj,
+                YANKS_REQUIRED_KEYS,
+                YANKS_OPTIONAL_KEYS,
+                context="yanks body",
+            )
+            ecosystem = validate_optional_ecosystem(obj)
+            package = validate_package(obj["package"])
+            parsed_ver = parse_version(ecosystem, obj["version"], "version")
+            day = validate_day(obj["day"])
+            return day, (ecosystem, package, parsed_ver, day)
+
+        def _domain(
+            conn: sqlite3.Connection,
+            _caller: Caller,
+            _path_ctx: Any,
+            data: tuple[str, str, ParsedVersion, int],
+        ) -> tuple[int, dict[str, Any]]:
+            ecosystem, package, parsed_ver, day = data
+            row = conn.execute(
+                "SELECT version, yanked_day FROM releases "
+                "WHERE ecosystem = ? AND package = ? AND canon_key = ?",
+                (ecosystem, package, parsed_ver.canon_key),
+            ).fetchone()
+            if row is None:
+                raise conflict(
+                    "unknown_release",
+                    f"Release {ecosystem} {package} {parsed_ver.text} has not been published",
+                )
+            if row["yanked_day"] is not None:
+                raise conflict(
+                    "already_yanked",
+                    f"Release {ecosystem} {package} {row['version']} is already yanked",
+                )
+            conn.execute(
+                "UPDATE releases SET yanked_day = ? "
+                "WHERE ecosystem = ? AND package = ? AND canon_key = ?",
+                (day, ecosystem, package, parsed_ver.canon_key),
+            )
+            return 200, {
+                "yank": {
+                    "ecosystem": ecosystem,
+                    "package": package,
+                    "version": row["version"],
+                    "day": day,
+                }
+            }
+
+        return self.execute_mutating(
+            method="POST",
+            path=path,
+            auth_headers=auth_headers,
+            idempotency_headers=idempotency_headers,
+            raw_body=raw_body,
+            allowed_roles={"feed"},
+            resolve_path_ids=None,
+            validate_body=_validate,
+            execute_domain=_domain,
+        )
+
+    # --- POST /freezes (Stage 2) ---
+
+    def handle_post_freezes(
+        self,
+        *,
+        path: str,
+        auth_headers: list[str] | None,
+        idempotency_headers: list[str] | None,
+        raw_body: bytes,
+    ) -> HttpResponse:
+        def _validate(
+            obj: dict[str, Any],
+        ) -> tuple[int, tuple[str, int, int, int]]:
+            require_exact_keys(obj, FREEZES_REQUIRED_KEYS, context="freezes body")
+            deployment_id = validate_id(obj["deployment_id"], "deployment_id")
+            day = validate_day(obj["day"], "day")
+            from_day = validate_day(obj["from"], "from")
+            until_day = validate_day(obj["until"], "until")
+            if from_day < day:
+                raise validation_failed("Field 'from' must be at least 'day'")
+            if until_day < from_day:
+                raise validation_failed("Field 'until' must be at least 'from'")
+            return day, (deployment_id, from_day, until_day, day)
+
+        def _domain(
+            conn: sqlite3.Connection,
+            caller: Caller,
+            _path_ctx: Any,
+            data: tuple[str, int, int, int],
+        ) -> tuple[int, dict[str, Any]]:
+            deployment_id, from_day, until_day, day = data
+            dep = conn.execute(
+                "SELECT team_id FROM deployments WHERE deployment_id = ?",
+                (deployment_id,),
+            ).fetchone()
+            if dep is None:
+                raise not_found(f"Unknown deployment_id '{deployment_id}'")
+            if caller.role == "team" and dep["team_id"] != caller.team_id:
+                raise not_found(f"Unknown deployment_id '{deployment_id}'")
+            conn.execute(
+                "INSERT INTO freezes (deployment_id, from_day, until_day, day) "
+                "VALUES (?, ?, ?, ?)",
+                (deployment_id, from_day, until_day, day),
+            )
+            return 201, {
+                "freeze": {
+                    "deployment_id": deployment_id,
+                    "from": from_day,
+                    "until": until_day,
+                    "day": day,
+                }
+            }
+
+        return self.execute_mutating(
+            method="POST",
+            path=path,
+            auth_headers=auth_headers,
+            idempotency_headers=idempotency_headers,
+            raw_body=raw_body,
+            allowed_roles={"team", "ops"},
+            resolve_path_ids=None,
+            validate_body=_validate,
+            execute_domain=_domain,
+        )
+
+    # --- POST /plans (Stage 2 shared-slot, freeze-aware, yank-aware) ---
+
+    def handle_post_plans(
+        self,
+        *,
+        path: str,
+        auth_headers: list[str] | None,
+        idempotency_headers: list[str] | None,
+        raw_body: bytes,
+    ) -> HttpResponse:
+        def _validate(obj: dict[str, Any]) -> tuple[int, tuple[int, int]]:
+            require_exact_keys(obj, PLANS_REQUIRED_KEYS, context="plans body")
+            day = validate_day(obj["day"])
+            slots = validate_strict_int(obj["slots"], "slots", min_val=0, max_val=1000)
+            return day, (day, slots)
+
+        def _domain(
+            conn: sqlite3.Connection,
+            _caller: Caller,
+            _path_ctx: Any,
+            data: tuple[int, int],
+        ) -> tuple[int, dict[str, Any]]:
+            day, slots = data
+            exists = conn.execute(
+                "SELECT 1 FROM plans WHERE day = ?", (day,)
+            ).fetchone()
+            if exists is not None:
+                raise conflict(
+                    "already_planned", f"A plan already exists for day {day}"
+                )
+
+            upgrades = compute_plan(conn, day, slots)
+            upgrades_json = json.dumps(
+                upgrades, separators=(",", ":"), ensure_ascii=False
+            )
+            conn.execute(
+                "INSERT INTO plans (day, slots, upgrades_json) VALUES (?, ?, ?)",
+                (day, slots, upgrades_json),
+            )
+            return 201, {
+                "plan": {
+                    "day": day,
+                    "slots": slots,
+                    "upgrades": upgrades,
+                }
+            }
+
+        return self.execute_mutating(
+            method="POST",
+            path=path,
+            auth_headers=auth_headers,
+            idempotency_headers=idempotency_headers,
+            raw_body=raw_body,
+            allowed_roles={"ops"},
+            resolve_path_ids=None,
+            validate_body=_validate,
+            execute_domain=_domain,
         )

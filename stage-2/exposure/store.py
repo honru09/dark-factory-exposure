@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS releases (
     canon_key TEXT NOT NULL,
     version TEXT NOT NULL,
     day INTEGER NOT NULL,
+    yanked_day INTEGER,
     PRIMARY KEY (ecosystem, package, canon_key)
 );
 
@@ -94,6 +95,23 @@ CREATE INDEX IF NOT EXISTS idx_exposures_advisory
 
 CREATE INDEX IF NOT EXISTS idx_exposures_ecosystem
     ON exposures (ecosystem, deployment_id, advisory_id);
+
+CREATE TABLE IF NOT EXISTS freezes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deployment_id TEXT NOT NULL REFERENCES deployments(deployment_id),
+    from_day INTEGER NOT NULL,
+    until_day INTEGER NOT NULL,
+    day INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_freezes_deployment
+    ON freezes (deployment_id);
+
+CREATE TABLE IF NOT EXISTS plans (
+    day INTEGER PRIMARY KEY,
+    slots INTEGER NOT NULL CHECK (slots BETWEEN 0 AND 1000),
+    upgrades_json TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     caller_id TEXT NOT NULL REFERENCES callers(caller_id),
