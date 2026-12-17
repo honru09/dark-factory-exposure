@@ -75,13 +75,16 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
         while True:
             size_line = self.rfile.readline(65536)
             if not size_line:
+                self.close_connection = True
                 raise validation_failed("Truncated chunked body")
             size_str = size_line.split(b";", 1)[0].strip()
             try:
                 chunk_size = int(size_str, 16)
             except ValueError as exc:
+                self.close_connection = True
                 raise validation_failed("Invalid chunk size") from exc
             if chunk_size < 0 or total + chunk_size > MAX_BODY_BYTES:
+                self.close_connection = True
                 raise validation_failed("Chunked body exceeds allowed size")
             if chunk_size == 0:
                 while True:
@@ -91,9 +94,11 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                 break
             chunk = self.rfile.read(chunk_size)
             if len(chunk) != chunk_size:
+                self.close_connection = True
                 raise validation_failed("Truncated chunk data")
             crlf = self.rfile.read(2)
             if crlf != b"\r\n":
+                self.close_connection = True
                 raise validation_failed("Malformed chunk terminator")
             chunks.append(chunk)
             total += chunk_size
@@ -113,7 +118,10 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
     def _dispatch(self, method: str) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
+        parts = path.split("/")
         service = self.server.service
+        auth_headers = self.headers.get_all("Authorization")
+        idem_headers = self.headers.get_all("Idempotency-Key")
 
         try:
             if path == "/health":
@@ -131,8 +139,8 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                 raw_body = self._read_body()
                 resp = service.handle_post_tokens(
                     path=path,
-                    auth_headers=self.headers.get_all("Authorization"),
-                    idempotency_headers=self.headers.get_all("Idempotency-Key"),
+                    auth_headers=auth_headers,
+                    idempotency_headers=idem_headers,
                     raw_body=raw_body,
                 )
             elif path == "/releases":
@@ -141,9 +149,99 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                 raw_body = self._read_body()
                 resp = service.handle_post_releases(
                     path=path,
-                    auth_headers=self.headers.get_all("Authorization"),
-                    idempotency_headers=self.headers.get_all("Idempotency-Key"),
+                    auth_headers=auth_headers,
+                    idempotency_headers=idem_headers,
                     raw_body=raw_body,
+                )
+            elif path == "/advisories":
+                if method != "POST":
+                    raise method_not_allowed()
+                raw_body = self._read_body()
+                resp = service.handle_post_advisories(
+                    path=path,
+                    auth_headers=auth_headers,
+                    idempotency_headers=idem_headers,
+                    raw_body=raw_body,
+                )
+            elif len(parts) == 3 and parts[1] == "advisories" and parts[2]:
+                if method != "GET":
+                    raise method_not_allowed()
+                adv_id = urllib.parse.unquote(parts[2])
+                resp = service.handle_get_advisory(
+                    advisory_id=adv_id,
+                    auth_headers=auth_headers,
+                )
+            elif (
+                len(parts) == 4
+                and parts[1] == "advisories"
+                and parts[2]
+                and parts[3] == "exploited"
+            ):
+                if method != "POST":
+                    raise method_not_allowed()
+                adv_id = urllib.parse.unquote(parts[2])
+                raw_body = self._read_body()
+                resp = service.handle_post_advisory_exploited(
+                    advisory_id=adv_id,
+                    path=f"/advisories/{adv_id}/exploited",
+                    auth_headers=auth_headers,
+                    idempotency_headers=idem_headers,
+                    raw_body=raw_body,
+                )
+            elif len(parts) == 3 and parts[1] == "deployments" and parts[2]:
+                if method != "GET":
+                    raise method_not_allowed()
+                dep_id = urllib.parse.unquote(parts[2])
+                resp = service.handle_get_deployment(
+                    deployment_id=dep_id,
+                    auth_headers=auth_headers,
+                )
+            elif (
+                len(parts) == 4
+                and parts[1] == "deployments"
+                and parts[2]
+                and parts[3] == "scans"
+            ):
+                if method != "POST":
+                    raise method_not_allowed()
+                dep_id = urllib.parse.unquote(parts[2])
+                raw_body = self._read_body()
+                resp = service.handle_post_deployment_scans(
+                    deployment_id=dep_id,
+                    path=f"/deployments/{dep_id}/scans",
+                    auth_headers=auth_headers,
+                    idempotency_headers=idem_headers,
+                    raw_body=raw_body,
+                )
+            elif (
+                len(parts) == 4
+                and parts[1] == "deployments"
+                and parts[2]
+                and parts[3] == "changes"
+            ):
+                if method != "POST":
+                    raise method_not_allowed()
+                dep_id = urllib.parse.unquote(parts[2])
+                raw_body = self._read_body()
+                resp = service.handle_post_deployment_changes(
+                    deployment_id=dep_id,
+                    path=f"/deployments/{dep_id}/changes",
+                    auth_headers=auth_headers,
+                    idempotency_headers=idem_headers,
+                    raw_body=raw_body,
+                )
+            elif path == "/exposures":
+                if method != "GET":
+                    raise method_not_allowed()
+                resp = service.handle_get_exposures(
+                    raw_query=parsed.query,
+                    auth_headers=auth_headers,
+                )
+            elif path == "/summary":
+                if method != "GET":
+                    raise method_not_allowed()
+                resp = service.handle_get_summary(
+                    auth_headers=auth_headers,
                 )
             else:
                 raise not_found()

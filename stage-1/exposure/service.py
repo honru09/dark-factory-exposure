@@ -17,18 +17,25 @@ from .errors import (
 )
 from .store import Caller, ExposureStore
 from .validation import (
+    VersionTuple,
     canonical_json,
+    parse_exposures_query,
     parse_json_object,
+    parse_stored_ranges,
     parse_version,
     reject_extra_keys,
     require_exact_keys,
+    sla_days_for_severity,
     validate_criticality,
     validate_day,
     validate_id,
     validate_idempotency_key,
     validate_nonempty_str,
     validate_package,
+    validate_ranges,
+    validate_strict_int,
     validate_windows,
+    version_in_ranges,
 )
 
 RESET_TOP_KEYS = {"teams", "deployments", "feed_token", "scanner_token", "ops_token"}
@@ -36,6 +43,18 @@ RESET_TEAM_KEYS = {"team_id", "token"}
 RESET_DEPLOYMENT_KEYS = {"deployment_id", "team_id", "criticality", "windows"}
 TOKENS_ALLOWED_KEYS = {"day", "token", "role", "team_id"}
 RELEASES_REQUIRED_KEYS = {"package", "version", "day"}
+ADVISORIES_REQUIRED_KEYS = {
+    "advisory_id",
+    "package",
+    "ranges",
+    "severity",
+    "likelihood",
+    "day",
+}
+EXPLOITED_REQUIRED_KEYS = {"day"}
+SCANS_REQUIRED_KEYS = {"day", "packages"}
+SCAN_PACKAGE_KEYS = {"package", "version"}
+CHANGES_ALLOWED_KEYS = {"day", "criticality", "windows"}
 
 
 @dataclass(frozen=True)
@@ -146,6 +165,9 @@ class ExposureService:
             deployments.append((dep_id, dep_team, criticality, json.dumps(windows)))
 
         with self.store.write_transaction() as conn:
+            conn.execute("DELETE FROM exposures")
+            conn.execute("DELETE FROM deployment_packages")
+            conn.execute("DELETE FROM advisories")
             conn.execute("DELETE FROM idempotency_keys")
             conn.execute("DELETE FROM releases")
             conn.execute("DELETE FROM deployments")
@@ -432,4 +454,645 @@ class ExposureService:
             resolve_path_ids=None,
             validate_body=_validate,
             execute_domain=_domain,
+        )
+
+    # --- Read pipeline helper ---
+
+    def execute_read(
+        self,
+        *,
+        auth_headers: list[str] | None,
+        allowed_roles: set[str],
+        handler: Callable[[sqlite3.Connection, Caller], HttpResponse],
+    ) -> HttpResponse:
+        with self.store.read_transaction() as conn:
+            token = _extract_bearer_token(auth_headers)
+            caller = self.store.get_caller_by_token(conn, token)
+            if caller is None:
+                raise unauthenticated()
+            if caller.role not in allowed_roles:
+                raise forbidden()
+            return handler(conn, caller)
+
+    @staticmethod
+    def _serialize_advisory(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "advisory_id": row["advisory_id"],
+            "package": row["package"],
+            "ranges": json.loads(row["ranges_json"]),
+            "severity": int(row["severity"]),
+            "likelihood": int(row["likelihood"]),
+            "published_day": int(row["published_day"]),
+            "exploited_day": (
+                None if row["exploited_day"] is None else int(row["exploited_day"])
+            ),
+        }
+
+    @staticmethod
+    def _serialize_deployment(
+        conn: sqlite3.Connection, deployment_id: str
+    ) -> dict[str, Any]:
+        dep = conn.execute(
+            "SELECT deployment_id, team_id, criticality, windows_json, last_scan_day "
+            "FROM deployments WHERE deployment_id = ?",
+            (deployment_id,),
+        ).fetchone()
+        assert dep is not None
+        pkg_rows = conn.execute(
+            "SELECT package, version FROM deployment_packages "
+            "WHERE deployment_id = ? ORDER BY package ASC",
+            (deployment_id,),
+        ).fetchall()
+        return {
+            "deployment_id": dep["deployment_id"],
+            "team_id": dep["team_id"],
+            "criticality": int(dep["criticality"]),
+            "windows": json.loads(dep["windows_json"]),
+            "packages": [
+                {"package": r["package"], "version": r["version"]} for r in pkg_rows
+            ],
+            "last_scan_day": (
+                None if dep["last_scan_day"] is None else int(dep["last_scan_day"])
+            ),
+        }
+
+    # --- POST /advisories (§7) ---
+
+    def handle_post_advisories(
+        self,
+        *,
+        path: str,
+        auth_headers: list[str] | None,
+        idempotency_headers: list[str] | None,
+        raw_body: bytes,
+    ) -> HttpResponse:
+        def _validate(obj: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            require_exact_keys(obj, ADVISORIES_REQUIRED_KEYS, context="advisories body")
+            advisory_id = validate_id(obj["advisory_id"], "advisory_id")
+            package = validate_package(obj["package"], "package")
+            raw_ranges, parsed_ranges = validate_ranges(obj["ranges"], "ranges")
+            severity = validate_strict_int(obj["severity"], "severity", min_val=0, max_val=100)
+            likelihood = validate_strict_int(
+                obj["likelihood"], "likelihood", min_val=0, max_val=1000
+            )
+            day = validate_day(obj["day"])
+            return day, {
+                "advisory_id": advisory_id,
+                "package": package,
+                "raw_ranges": raw_ranges,
+                "parsed_ranges": parsed_ranges,
+                "severity": severity,
+                "likelihood": likelihood,
+                "day": day,
+            }
+
+        def _domain(
+            conn: sqlite3.Connection,
+            _caller: Caller,
+            _path_ctx: Any,
+            data: dict[str, Any],
+        ) -> tuple[int, dict[str, Any]]:
+            adv_id = data["advisory_id"]
+            exists = conn.execute(
+                "SELECT 1 FROM advisories WHERE advisory_id = ?", (adv_id,)
+            ).fetchone()
+            if exists is not None:
+                raise conflict("already_exists", f"Advisory '{adv_id}' already exists")
+
+            ranges_json = json.dumps(
+                data["raw_ranges"], separators=(",", ":"), ensure_ascii=False
+            )
+            package = data["package"]
+            severity = data["severity"]
+            likelihood = data["likelihood"]
+            day = data["day"]
+            parsed_ranges = data["parsed_ranges"]
+
+            conn.execute(
+                "INSERT INTO advisories "
+                "(advisory_id, package, ranges_json, severity, likelihood, published_day, exploited_day) "
+                "VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                (adv_id, package, ranges_json, severity, likelihood, day),
+            )
+
+            running = conn.execute(
+                "SELECT deployment_id, major, minor, patch "
+                "FROM deployment_packages WHERE package = ?",
+                (package,),
+            ).fetchall()
+            fix_by = day + sla_days_for_severity(severity)
+            new_exposures: list[tuple[str, str, str, int, int]] = []
+            for row in running:
+                ver: VersionTuple = (int(row["major"]), int(row["minor"]), int(row["patch"]))
+                if version_in_ranges(ver, parsed_ranges):
+                    new_exposures.append((row["deployment_id"], adv_id, package, day, fix_by))
+            if new_exposures:
+                conn.executemany(
+                    "INSERT INTO exposures "
+                    "(deployment_id, advisory_id, package, opened_day, fix_by) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    new_exposures,
+                )
+
+            return 201, {
+                "advisory": {
+                    "advisory_id": adv_id,
+                    "package": package,
+                    "ranges": data["raw_ranges"],
+                    "severity": severity,
+                    "likelihood": likelihood,
+                    "published_day": day,
+                    "exploited_day": None,
+                }
+            }
+
+        return self.execute_mutating(
+            method="POST",
+            path=path,
+            auth_headers=auth_headers,
+            idempotency_headers=idempotency_headers,
+            raw_body=raw_body,
+            allowed_roles={"feed"},
+            resolve_path_ids=None,
+            validate_body=_validate,
+            execute_domain=_domain,
+        )
+
+    # --- POST /advisories/{advisory_id}/exploited (§7) ---
+
+    def handle_post_advisory_exploited(
+        self,
+        *,
+        advisory_id: str,
+        path: str,
+        auth_headers: list[str] | None,
+        idempotency_headers: list[str] | None,
+        raw_body: bytes,
+    ) -> HttpResponse:
+        def _resolve(conn: sqlite3.Connection, _caller: Caller) -> sqlite3.Row:
+            row = conn.execute(
+                "SELECT advisory_id, package, ranges_json, severity, likelihood, "
+                "published_day, exploited_day FROM advisories WHERE advisory_id = ?",
+                (advisory_id,),
+            ).fetchone()
+            if row is None:
+                raise not_found(f"Unknown advisory_id '{advisory_id}'")
+            return row
+
+        def _validate(obj: dict[str, Any]) -> tuple[int, int]:
+            require_exact_keys(obj, EXPLOITED_REQUIRED_KEYS, context="exploited body")
+            day = validate_day(obj["day"])
+            return day, day
+
+        def _domain(
+            conn: sqlite3.Connection,
+            _caller: Caller,
+            adv_row: sqlite3.Row,
+            day: int,
+        ) -> tuple[int, dict[str, Any]]:
+            if adv_row["exploited_day"] is not None:
+                raise conflict(
+                    "already_exploited",
+                    f"Advisory '{advisory_id}' is already flagged exploited",
+                )
+            conn.execute(
+                "UPDATE advisories SET exploited_day = ? WHERE advisory_id = ?",
+                (day, advisory_id),
+            )
+            adv_dict = self._serialize_advisory(adv_row)
+            adv_dict["exploited_day"] = day
+            return 200, {"advisory": adv_dict}
+
+        return self.execute_mutating(
+            method="POST",
+            path=path,
+            auth_headers=auth_headers,
+            idempotency_headers=idempotency_headers,
+            raw_body=raw_body,
+            allowed_roles={"feed"},
+            resolve_path_ids=_resolve,
+            validate_body=_validate,
+            execute_domain=_domain,
+        )
+
+    # --- GET /advisories/{advisory_id} (§7) ---
+
+    def handle_get_advisory(
+        self,
+        *,
+        advisory_id: str,
+        auth_headers: list[str] | None,
+    ) -> HttpResponse:
+        def _run(conn: sqlite3.Connection, _caller: Caller) -> HttpResponse:
+            row = conn.execute(
+                "SELECT advisory_id, package, ranges_json, severity, likelihood, "
+                "published_day, exploited_day FROM advisories WHERE advisory_id = ?",
+                (advisory_id,),
+            ).fetchone()
+            if row is None:
+                raise not_found(f"Unknown advisory_id '{advisory_id}'")
+            return HttpResponse.json(200, {"advisory": self._serialize_advisory(row)})
+
+        return self.execute_read(
+            auth_headers=auth_headers,
+            allowed_roles={"ops"},
+            handler=_run,
+        )
+
+    # --- POST /deployments/{deployment_id}/scans (§8, §9) ---
+
+    def handle_post_deployment_scans(
+        self,
+        *,
+        deployment_id: str,
+        path: str,
+        auth_headers: list[str] | None,
+        idempotency_headers: list[str] | None,
+        raw_body: bytes,
+    ) -> HttpResponse:
+        def _resolve(conn: sqlite3.Connection, _caller: Caller) -> str:
+            row = conn.execute(
+                "SELECT 1 FROM deployments WHERE deployment_id = ?",
+                (deployment_id,),
+            ).fetchone()
+            if row is None:
+                raise not_found(f"Unknown deployment_id '{deployment_id}'")
+            return deployment_id
+
+        def _validate(
+            obj: dict[str, Any],
+        ) -> tuple[int, tuple[int, list[tuple[str, str, int, int, int]]]]:
+            require_exact_keys(obj, SCANS_REQUIRED_KEYS, context="scans body")
+            day = validate_day(obj["day"])
+            raw_pkgs = obj["packages"]
+            if type(raw_pkgs) is not list:
+                raise validation_failed("Field 'packages' must be a list")
+            seen_pkgs: set[str] = set()
+            parsed_pkgs: list[tuple[str, str, int, int, int]] = []
+            for idx, item in enumerate(raw_pkgs):
+                if type(item) is not dict:
+                    raise validation_failed(f"packages[{idx}] must be an object")
+                require_exact_keys(item, SCAN_PACKAGE_KEYS, context=f"packages[{idx}]")
+                pkg = validate_package(item["package"], f"packages[{idx}].package")
+                if pkg in seen_pkgs:
+                    raise validation_failed(f"Duplicate package '{pkg}' in scan")
+                ver_str = item["version"]
+                major, minor, patch = parse_version(ver_str, f"packages[{idx}].version")
+                seen_pkgs.add(pkg)
+                parsed_pkgs.append((pkg, ver_str, major, minor, patch))
+            return day, (day, parsed_pkgs)
+
+        def _domain(
+            conn: sqlite3.Connection,
+            _caller: Caller,
+            dep_id: str,
+            data: tuple[int, list[tuple[str, str, int, int, int]]],
+        ) -> tuple[int, dict[str, Any]]:
+            day, parsed_pkgs = data
+            for pkg, ver_str, _maj, _min, _pat in parsed_pkgs:
+                rel = conn.execute(
+                    "SELECT 1 FROM releases WHERE package = ? AND version = ?",
+                    (pkg, ver_str),
+                ).fetchone()
+                if rel is None:
+                    raise conflict(
+                        "unknown_release",
+                        f"Release {pkg} {ver_str} has not been published",
+                    )
+
+            conn.execute(
+                "DELETE FROM deployment_packages WHERE deployment_id = ?",
+                (dep_id,),
+            )
+            if parsed_pkgs:
+                conn.executemany(
+                    "INSERT INTO deployment_packages "
+                    "(deployment_id, package, version, major, minor, patch) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    [
+                        (dep_id, pkg, ver_str, maj, min_, pat)
+                        for pkg, ver_str, maj, min_, pat in parsed_pkgs
+                    ],
+                )
+            conn.execute(
+                "UPDATE deployments SET last_scan_day = ? WHERE deployment_id = ?",
+                (day, dep_id),
+            )
+
+            pkg_ver_map: dict[str, VersionTuple] = {
+                pkg: (maj, min_, pat) for pkg, _v, maj, min_, pat in parsed_pkgs
+            }
+            matching: dict[str, tuple[str, int]] = {}
+            pkg_names = list(pkg_ver_map.keys())
+            for offset in range(0, len(pkg_names), 500):
+                chunk = pkg_names[offset : offset + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                adv_rows = conn.execute(
+                    f"SELECT advisory_id, package, ranges_json, severity "
+                    f"FROM advisories WHERE package IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for adv in adv_rows:
+                    pkg_name = adv["package"]
+                    ranges = parse_stored_ranges(adv["ranges_json"])
+                    if version_in_ranges(pkg_ver_map[pkg_name], ranges):
+                        matching[adv["advisory_id"]] = (pkg_name, int(adv["severity"]))
+
+            existing_rows = conn.execute(
+                "SELECT advisory_id FROM exposures WHERE deployment_id = ?",
+                (dep_id,),
+            ).fetchall()
+            existing_ids = {r["advisory_id"] for r in existing_rows}
+            matching_ids = set(matching.keys())
+
+            to_close = existing_ids - matching_ids
+            if to_close:
+                conn.executemany(
+                    "DELETE FROM exposures WHERE deployment_id = ? AND advisory_id = ?",
+                    [(dep_id, adv_id) for adv_id in to_close],
+                )
+
+            to_open = matching_ids - existing_ids
+            if to_open:
+                conn.executemany(
+                    "INSERT INTO exposures "
+                    "(deployment_id, advisory_id, package, opened_day, fix_by) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    [
+                        (
+                            dep_id,
+                            adv_id,
+                            matching[adv_id][0],
+                            day,
+                            day + sla_days_for_severity(matching[adv_id][1]),
+                        )
+                        for adv_id in to_open
+                    ],
+                )
+
+            return 200, {"deployment": self._serialize_deployment(conn, dep_id)}
+
+        return self.execute_mutating(
+            method="POST",
+            path=path,
+            auth_headers=auth_headers,
+            idempotency_headers=idempotency_headers,
+            raw_body=raw_body,
+            allowed_roles={"scanner"},
+            resolve_path_ids=_resolve,
+            validate_body=_validate,
+            execute_domain=_domain,
+        )
+
+    # --- GET /deployments/{deployment_id} (§8) ---
+
+    def handle_get_deployment(
+        self,
+        *,
+        deployment_id: str,
+        auth_headers: list[str] | None,
+    ) -> HttpResponse:
+        def _run(conn: sqlite3.Connection, caller: Caller) -> HttpResponse:
+            dep = conn.execute(
+                "SELECT team_id FROM deployments WHERE deployment_id = ?",
+                (deployment_id,),
+            ).fetchone()
+            if dep is None:
+                raise not_found(f"Unknown deployment_id '{deployment_id}'")
+            if caller.role == "team" and dep["team_id"] != caller.team_id:
+                raise not_found(f"Unknown deployment_id '{deployment_id}'")
+            return HttpResponse.json(
+                200, {"deployment": self._serialize_deployment(conn, deployment_id)}
+            )
+
+        return self.execute_read(
+            auth_headers=auth_headers,
+            allowed_roles={"team", "ops"},
+            handler=_run,
+        )
+
+    # --- POST /deployments/{deployment_id}/changes (§8) ---
+
+    def handle_post_deployment_changes(
+        self,
+        *,
+        deployment_id: str,
+        path: str,
+        auth_headers: list[str] | None,
+        idempotency_headers: list[str] | None,
+        raw_body: bytes,
+    ) -> HttpResponse:
+        def _resolve(conn: sqlite3.Connection, _caller: Caller) -> str:
+            row = conn.execute(
+                "SELECT 1 FROM deployments WHERE deployment_id = ?",
+                (deployment_id,),
+            ).fetchone()
+            if row is None:
+                raise not_found(f"Unknown deployment_id '{deployment_id}'")
+            return deployment_id
+
+        def _validate(
+            obj: dict[str, Any],
+        ) -> tuple[int, tuple[int | None, list[int] | None]]:
+            reject_extra_keys(obj, CHANGES_ALLOWED_KEYS, context="changes body")
+            if "day" not in obj:
+                raise validation_failed("Missing required field 'day'")
+            day = validate_day(obj["day"])
+            has_crit = "criticality" in obj
+            has_win = "windows" in obj
+            if not has_crit and not has_win:
+                raise validation_failed(
+                    "At least one of 'criticality' or 'windows' must be provided"
+                )
+            criticality = (
+                validate_criticality(obj["criticality"]) if has_crit else None
+            )
+            windows = validate_windows(obj["windows"]) if has_win else None
+            return day, (criticality, windows)
+
+        def _domain(
+            conn: sqlite3.Connection,
+            _caller: Caller,
+            dep_id: str,
+            data: tuple[int | None, list[int] | None],
+        ) -> tuple[int, dict[str, Any]]:
+            criticality, windows = data
+            if criticality is not None and windows is not None:
+                conn.execute(
+                    "UPDATE deployments SET criticality = ?, windows_json = ? "
+                    "WHERE deployment_id = ?",
+                    (criticality, json.dumps(windows), dep_id),
+                )
+            elif criticality is not None:
+                conn.execute(
+                    "UPDATE deployments SET criticality = ? WHERE deployment_id = ?",
+                    (criticality, dep_id),
+                )
+            else:
+                assert windows is not None
+                conn.execute(
+                    "UPDATE deployments SET windows_json = ? WHERE deployment_id = ?",
+                    (json.dumps(windows), dep_id),
+                )
+            return 200, {"deployment": self._serialize_deployment(conn, dep_id)}
+
+        return self.execute_mutating(
+            method="POST",
+            path=path,
+            auth_headers=auth_headers,
+            idempotency_headers=idempotency_headers,
+            raw_body=raw_body,
+            allowed_roles={"ops"},
+            resolve_path_ids=_resolve,
+            validate_body=_validate,
+            execute_domain=_domain,
+        )
+
+    # --- GET /exposures (§9) ---
+
+    def handle_get_exposures(
+        self,
+        *,
+        raw_query: str,
+        auth_headers: list[str] | None,
+    ) -> HttpResponse:
+        def _run(conn: sqlite3.Connection, caller: Caller) -> HttpResponse:
+            dep_filter, limit, after_cursor = parse_exposures_query(raw_query)
+
+            if dep_filter is not None:
+                dep = conn.execute(
+                    "SELECT team_id FROM deployments WHERE deployment_id = ?",
+                    (dep_filter,),
+                ).fetchone()
+                if dep is None:
+                    raise not_found(f"Unknown deployment_id '{dep_filter}'")
+                if caller.role == "team" and dep["team_id"] != caller.team_id:
+                    raise not_found(f"Unknown deployment_id '{dep_filter}'")
+
+            where_clauses: list[str] = []
+            params: list[Any] = []
+            if caller.role == "team":
+                where_clauses.append("d.team_id = ?")
+                params.append(caller.team_id)
+            if dep_filter is not None:
+                where_clauses.append("e.deployment_id = ?")
+                params.append(dep_filter)
+            if after_cursor is not None:
+                where_clauses.append(
+                    "(e.deployment_id > ? OR (e.deployment_id = ? AND e.advisory_id > ?))"
+                )
+                params.extend([after_cursor[0], after_cursor[0], after_cursor[1]])
+
+            where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+            params.append(limit + 1)
+
+            rows = conn.execute(
+                f"""
+                SELECT
+                    e.deployment_id,
+                    e.advisory_id,
+                    e.package,
+                    dp.version,
+                    e.opened_day,
+                    e.fix_by,
+                    a.exploited_day
+                FROM exposures e
+                JOIN deployments d ON d.deployment_id = e.deployment_id
+                JOIN deployment_packages dp
+                    ON dp.deployment_id = e.deployment_id AND dp.package = e.package
+                JOIN advisories a ON a.advisory_id = e.advisory_id
+                {where_sql}
+                ORDER BY e.deployment_id ASC, e.advisory_id ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+
+            has_more = len(rows) > limit
+            page = rows[:limit]
+            highest_day = self.store.get_highest_accepted_day(conn)
+
+            exposures = [
+                {
+                    "deployment_id": r["deployment_id"],
+                    "advisory_id": r["advisory_id"],
+                    "package": r["package"],
+                    "version": r["version"],
+                    "opened_day": int(r["opened_day"]),
+                    "fix_by": int(r["fix_by"]),
+                    "exploited": r["exploited_day"] is not None,
+                    "overdue": highest_day > int(r["fix_by"]),
+                }
+                for r in page
+            ]
+            return HttpResponse.json(
+                200, {"exposures": exposures, "has_more": has_more}
+            )
+
+        return self.execute_read(
+            auth_headers=auth_headers,
+            allowed_roles={"team", "ops"},
+            handler=_run,
+        )
+
+    # --- GET /summary (§11) ---
+
+    def handle_get_summary(
+        self,
+        *,
+        auth_headers: list[str] | None,
+    ) -> HttpResponse:
+        def _run(conn: sqlite3.Connection, _caller: Caller) -> HttpResponse:
+            d = self.store.get_highest_accepted_day(conn)
+            rows = conn.execute(
+                """
+                SELECT
+                    d.criticality,
+                    a.severity,
+                    a.exploited_day,
+                    e.fix_by
+                FROM exposures e
+                JOIN deployments d ON d.deployment_id = e.deployment_id
+                JOIN advisories a ON a.advisory_id = e.advisory_id
+                """
+            ).fetchall()
+
+            open_exposures = len(rows)
+            overdue_count = 0
+            exploited_open = 0
+            total_risk = 0
+            for r in rows:
+                crit = int(r["criticality"])
+                sev = int(r["severity"])
+                exp_day = r["exploited_day"]
+                fix_by = int(r["fix_by"])
+                is_exploited = exp_day is not None and int(exp_day) <= d
+                is_overdue = d > fix_by
+                if exp_day is not None:
+                    exploited_open += 1
+                if is_overdue:
+                    overdue_count += 1
+                weight = (
+                    crit
+                    * sev
+                    * (10 if is_exploited else 1)
+                    * (5 if is_overdue else 1)
+                )
+                total_risk += weight
+
+            return HttpResponse.json(
+                200,
+                {
+                    "day": d,
+                    "open_exposures": open_exposures,
+                    "overdue": overdue_count,
+                    "exploited_open": exploited_open,
+                    "risk": total_risk,
+                },
+            )
+
+        return self.execute_read(
+            auth_headers=auth_headers,
+            allowed_roles={"ops"},
+            handler=_run,
         )
