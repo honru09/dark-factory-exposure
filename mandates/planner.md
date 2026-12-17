@@ -1,5 +1,5 @@
 Harness: Google Antigravity
-Model: claude-sonnet-5-5-high
+Model: claude-sonnet-5-5
 Effort: high
 
 # Seat mandate — Planner
