@@ -1,5 +1,5 @@
 Harness: Google Antigravity
-Model: gemini-4-carbon-high
+Model: gemini-4-hydrogen-high
 Effort: high
 
 # Seat mandate — Checker
