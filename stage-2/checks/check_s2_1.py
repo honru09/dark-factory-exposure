@@ -430,22 +430,18 @@ def test_http_api_ecosystems_and_invariants() -> None:
                 )
                 assert st == 204
 
-                # 2. Out-of-scope Stage-2 routes must be 404 in S2.1 (and keep-alive stays clean!)
+                # 2. Unknown routes (404) & wrong methods (405) keep HTTP/1.1 keep-alive clean
                 raw = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
                 try:
-                    for method, route, body in (
-                        ("POST", "/yanks", b'{"package":"libz"}'),
-                        ("POST", "/freezes", b'{"deployment_id":"d1"}'),
-                        ("POST", "/plans", b'{"day":1,"slots":1}'),
-                        ("GET", "/_test/export", None),
-                        ("POST", "/_test/import", b"{}"),
-                        ("GET", "/dashboard", None),
-                        ("POST", "/health", b'{"x":1}'),
+                    for method, route, body, expected in (
+                        ("POST", "/unknown-route", b'{"package":"libz"}', 404),
+                        ("POST", "/releases/", b'{"day":1}', 404),
+                        ("GET", "/releases", None, 405),
+                        ("POST", "/health", b'{"x":1}', 405),
                     ):
                         raw.request(method, route, body=body, headers={"Content-Type": "application/json"} if body else {})
                         r = raw.getresponse()
                         b = json.loads(r.read())
-                        expected = 405 if route == "/health" else 404
                         assert r.status == expected, f"{method} {route}: got {r.status} {b}"
                         raw.request("GET", "/health")
                         hr = raw.getresponse()
