@@ -1,0 +1,236 @@
+2026-12-17T10:54:29.597803Z  INFO jamd: jamd starting version=0.6.3 pid=42361 launcher=cli
+2026-12-17T10:54:29.597977Z  WARN jamd: jamd's open-file limit is low for many agents; check the hard open-file limit of the launcher and the operating system's per-process ceiling soft=4096 hard=4096 recommended=65536
+2026-12-17T10:54:29.600355Z  INFO jam_tls: TLS certificate verification policy installed requested_mode="platform" effective_mode="platform" fallback_reason="none"
+2026-12-17T10:54:29.600396Z  INFO jamd: deployment configuration resolved hostname="app.band.ai" source=CompiledCloud pinned=false ignored_configuration_entries=0
+2026-12-17T10:54:29.600429Z  INFO jam_store::secret_store: secrets at rest: 0600 file
+2026-12-17T10:54:29.600465Z  INFO jam_store::open: store backend: sqlite (encrypted)
+2026-12-17T10:54:29.645264Z  INFO jamd: Band REST client configured with shared connection bounds; event WebSockets are independent rest_max_in_flight=128 rest_max_idle_per_host=128 websocket_listeners_bounded=false
+2026-12-17T10:54:29.667957Z  INFO jamd: jamd: listening socket=/home/hatch/.jam/jam.sock elapsed_ms=68
+2026-12-17T10:54:29.668362Z  INFO jamd: daemon startup work started elapsed_ms=69
+2026-12-17T10:54:29.669553Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="managed_usage_capture" phase="started" operation_id=fad7ea64-a42a-4b15-ab9c-23ef7819e049 agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="pending" error_class="none" actionable_cause="none" timed_out=false timeout_ms=0 elapsed_ms=0
+2026-12-17T10:54:29.678098Z  INFO jam_manager::manager: oauth refresh token read process=jamd pid=42361 profile=default reason=startup_recovery rt=e4bb55dd
+2026-12-17T10:54:29.678166Z  INFO jam_manager::manager: oauth: starting refresh loop profile=default
+2026-12-17T10:54:29.678425Z  INFO jamd: daemon startup OAuth refreshers ready elapsed_ms=79
+2026-12-17T10:54:29.678694Z  INFO jam_auth: sign-in: GET OIDC discovery
+2026-12-17T10:54:29.678989Z  INFO jam_manager::manager: oauth: Band call waiting for the sign-in's first access token profile=default
+2026-12-17T10:54:29.682562Z  INFO jamd: daemon startup room feeds spawned elapsed_ms=83
+2026-12-17T10:54:29.682600Z  INFO jamd: daemon startup rebuild started elapsed_ms=83
+2026-12-17T10:54:29.682777Z  INFO jam_manager::manager: rebuild: Docker environment cleanup recovery complete recovered=0 failed=0
+2026-12-17T10:54:29.682794Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="runtime_host_cleanup_recovery_batch" phase="started" operation_id=fc7f9bbe-0203-4b6b-8e7a-6b859c7a7503 agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="pending" error_class="none" actionable_cause="none" timed_out=false timeout_ms=0 elapsed_ms=0
+2026-12-17T10:54:29.684407Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="runtime_host_cleanup_recovery_batch" phase="completed" operation_id=fc7f9bbe-0203-4b6b-8e7a-6b859c7a7503 agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="runtime_host_cleanup_recovery_empty" error_class="none" actionable_cause="none" timed_out=false timeout_ms=0 elapsed_ms=1
+2026-12-17T10:54:29.684453Z  INFO jam_manager::manager: rebuild: runtime-host cleanup recovery complete discovered=0 recovered=0 failed=0
+2026-12-17T10:54:29.686047Z  INFO jam_manager::manager: rebuild: provider checkpoint payload deletion recovery complete discovered=0 recovered=0 failed=0
+2026-12-17T10:54:29.686109Z  INFO jam_manager::manager: rebuild: provider continuity reset replay complete discovered=0 applied=0
+2026-12-17T10:54:29.686171Z  INFO jam_manager::manager: rebuild: unfinished new conversations finished finished=0
+2026-12-17T10:54:29.686192Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="workspace_reconciliation_batch" phase="started" operation_id=61fd9ccf-fee1-4fdd-8f07-42a5f75cbed9 agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="pending" error_class="none" actionable_cause="none" timed_out=false timeout_ms=0 elapsed_ms=0
+2026-12-17T10:54:29.687553Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="workspace_reconciliation_batch" phase="completed" operation_id=61fd9ccf-fee1-4fdd-8f07-42a5f75cbed9 agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="workspace_reconciliation_empty" error_class="none" actionable_cause="none" timed_out=false timeout_ms=0 elapsed_ms=1
+2026-12-17T10:54:29.687645Z  INFO jam_manager::manager: rebuild: managed workspace reconciliation complete discovered=0 reconciled=0 skipped_terminal=0 failed=0
+2026-12-17T10:54:29.687666Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="usage_reconciliation" phase="started" operation_id=efe39e7a-8f20-4071-b25c-2b1061b4cdad agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="pending" error_class="none" actionable_cause="none" timed_out=false timeout_ms=0 elapsed_ms=0
+2026-12-17T10:54:29.689564Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="usage_reconciliation" phase="completed" operation_id=efe39e7a-8f20-4071-b25c-2b1061b4cdad agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="usage_reconciliation_empty" error_class="none" actionable_cause="none" timed_out=false timeout_ms=0 elapsed_ms=1
+2026-12-17T10:54:29.689609Z  INFO jam_manager::manager: rebuild: usage observation reconciliation complete discovered=0 accepted=0 duplicates=0 conflicts=0 failed=0
+2026-12-17T10:54:29.691252Z  INFO jam_manager::manager: rebuild complete peers=0 started=0 inactive_terminal=0
+2026-12-17T10:54:29.691325Z  INFO jamd: daemon startup rebuild completed elapsed_ms=92
+2026-12-17T10:54:29.691476Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="sandbox_inventory_reconciliation" phase="started" operation_id=6d9c9ccf-8668-4834-bc33-cca6454c3cc9 agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="pending" error_class="none" actionable_cause="none" timed_out=false timeout_ms=0 elapsed_ms=0
+2026-12-17T10:54:29.691542Z  INFO jam_host::sandbox: Docker Sandbox inventory started
+2026-12-17T10:54:29.692056Z  WARN jam_host::sandbox: Docker Sandbox inventory failed elapsed_ms=0 diagnosis=failed to run sbx ls --json: No such file or directory (os error 2)
+2026-12-17T10:54:29.692088Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="sandbox_inventory_reconciliation" phase="failed" operation_id=6d9c9ccf-8668-4834-bc33-cca6454c3cc9 agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="failed" error_class="sandbox_inventory_unavailable" actionable_cause="retry_or_open_runtime_logs" timed_out=false timeout_ms=0 elapsed_ms=0
+2026-12-17T10:54:29.700424Z  INFO jam_manager::manager: oauth: Band call waiting for the sign-in's first access token profile=default
+2026-12-17T10:54:32.593025Z  WARN jam_tls: TLS-capable network boundary was slow host="auth.band.ai" phase="oidc_discovery" elapsed_ms=2914 outcome="success" reason_code="tls_connection_slow"
+2026-12-17T10:54:32.594061Z  INFO jam_auth: sign-in: OIDC discovery completed status=200 elapsed_ms=2915
+2026-12-17T10:54:35.784022Z  WARN jam_tls: TLS-capable network boundary was slow host="auth.band.ai" phase="auth_refresh" elapsed_ms=3189 outcome="success" reason_code="tls_connection_slow"
+2026-12-17T10:54:35.784223Z  INFO jam_manager::manager: oauth token renewal process=jamd pid=42361 profile=default trigger=startup outcome=ok expires_before=0 expires_after=1797508475 used_rt=e4bb55dd rotated=false new_rt=none elapsed_ms=6105
+2026-12-17T10:54:35.784358Z  INFO jam_manager::manager: oauth: first access token arrived; Band call continues profile=default elapsed_ms=6105
+2026-12-17T10:54:39.880132Z  WARN jam_tls: TLS-capable network boundary was slow host="app.band.ai" phase="band_wss" elapsed_ms=4089 outcome="success" reason_code="tls_connection_slow"
+2026-12-17T10:54:39.880237Z  INFO jam_transport_band::human_socket: human WebSocket connected elapsed_ms=4090
+2026-12-17T10:54:41.009591Z  INFO jam_transport_band::human_socket: human WebSocket channels joined joins=2 elapsed_ms=1102
+2026-12-17T10:54:41.010053Z  INFO jam_manager::manager: human feed reconnect reconciliation started profile=default
+2026-12-17T10:54:41.010382Z  INFO jam_manager::manager: quick room catch-up skipped profile=default elapsed_ms=0
+2026-12-17T10:54:41.191211Z  WARN jam_tls: TLS-capable network boundary was slow host="app.band.ai" phase="band_rest" elapsed_ms=5376 outcome="success" reason_code="tls_connection_slow"
+2026-12-17T10:54:42.341286Z  WARN jam_tls: TLS-capable network boundary was slow host="app.band.ai" phase="band_rest" elapsed_ms=4789 outcome="success" reason_code="tls_connection_slow"
+2026-12-17T10:54:42.342274Z  WARN jam_daemon: local IPC request completed slowly route=/v1/whoami elapsed_ms=4793 active_at_start=1 active_at_finish=0 status=200
+2026-12-17T10:54:42.981485Z  WARN jam_tls: TLS-capable network boundary was slow host="app.band.ai" phase="band_rest" elapsed_ms=2337 outcome="success" reason_code="tls_connection_slow"
+2026-12-17T10:54:43.393096Z  WARN jam_tls: TLS-capable network boundary was slow host="app.band.ai" phase="band_rest" elapsed_ms=2382 outcome="success" reason_code="tls_connection_slow"
+2026-12-17T10:54:43.956487Z  WARN jam_tls: TLS-capable network boundary was slow host="app.band.ai" phase="band_rest" elapsed_ms=2757 outcome="success" reason_code="tls_connection_slow"
+2026-12-17T10:54:44.901568Z  INFO jam_manager::manager: room directory read completed profile=default elapsed_ms=3891 member_rooms=0 agent_only_rooms=0 hydrated=false
+2026-12-17T10:54:44.923312Z  INFO jam_manager::manager: room head repair completed profile=default eligible=0 candidates=0 published=0 failures=0 concurrency=24 repair_materialized_heads=true elapsed_ms=0
+2026-12-17T10:54:44.940646Z  INFO jam_manager::manager: human feed directory reconciliation completed profile=default elapsed_ms=3930 room_count=0
+2026-12-17T10:54:44.951266Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="ccusage_reconciliation" phase="started" operation_id=eaf98678-fb59-4778-b3a1-94a3c0d72fed agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="pending" error_class="none" actionable_cause="none" timed_out=false timeout_ms=0 elapsed_ms=0
+2026-12-17T10:54:44.951342Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="ccusage_reconciliation" phase="completed" operation_id=eaf98678-fb59-4778-b3a1-94a3c0d72fed agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="ccusage_reconciliation_empty" error_class="none" actionable_cause="none" timed_out=false timeout_ms=0 elapsed_ms=0
+2026-12-17T10:54:44.951386Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="managed_usage_capture" phase="completed" operation_id=fad7ea64-a42a-4b15-ab9c-23ef7819e049 agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="managed_usage_capture_empty" error_class="none" actionable_cause="none" timed_out=false timeout_ms=0 elapsed_ms=15281
+2026-12-17T10:54:44.951404Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="usage_archive_reconciliation" phase="started" operation_id=bd388ab2-f133-45fc-9c17-5324d9a36f72 agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="pending" error_class="none" actionable_cause="none" timed_out=false timeout_ms=0 elapsed_ms=0
+2026-12-17T10:54:44.951705Z  INFO jam_core::operation_log: managed operation lifecycle event="managed.operation" operation="usage_archive_reconciliation" phase="completed" operation_id=bd388ab2-f133-45fc-9c17-5324d9a36f72 agent_id=not_applicable runtime_host_id=not_applicable runtime_session_id=not_applicable workspace_id=not_applicable sandbox_name=not_applicable result_class="usage_archive_reconciled" error_class="none" actionable_cause="none" timed_out=false timeout_ms=0 elapsed_ms=0
+2026-12-17T10:54:46.479406Z  INFO jamd: JAM_SINGLE_SOCKET: the platform advertises ff_ws_owner_mux; peers share the account's socket profile=default
+2026-12-17T10:54:46.479596Z  INFO jam::hub: hub attach agent_id=85ac603e-82fb-440f-be15-5301ba7770c0
+2026-12-17T10:54:48.212963Z  INFO jam_manager::manager: room reconcile requested (#95) scope=dark-factory-exposure-59e3fb95 trigger="on-ready"
+2026-12-17T10:54:48.225966Z  INFO jam_manager::manager: agent room stops converged with Band profile="default" scope="dark-factory-exposure-59e3fb95" changed=0 failed=0 elapsed_ms=132
+2026-12-17T10:54:48.266291Z  WARN jam_daemon: local IPC request completed slowly route=/v1/ensure elapsed_ms=3061 active_at_start=1 active_at_finish=0 status=200
+2026-12-17T10:54:55.622212Z  INFO jam::hub: hub attach agent_id=177b4041-2687-486c-b2eb-e64be778025c
+2026-12-17T10:54:55.795607Z  INFO jam_manager::manager: room reconcile requested (#95) scope=builder trigger="on-ready"
+2026-12-17T10:54:55.822772Z  INFO jam_manager::manager: agent room stops converged with Band profile="default" scope="builder" changed=0 failed=0 elapsed_ms=129
+2026-12-17T10:54:56.399855Z  INFO jam::hub: hub attach agent_id=487f0449-b45f-4ebd-bb93-a266fbd34469
+2026-12-17T10:54:56.560943Z  INFO jam_manager::manager: room reconcile requested (#95) scope=checker trigger="on-ready"
+2026-12-17T10:54:56.566528Z  INFO jam_manager::manager: agent room stops converged with Band profile="default" scope="checker" changed=0 failed=0 elapsed_ms=95
+2026-12-17T10:55:07.932625Z  INFO jam_manager::manager: human feed reconnect reconciliation started profile=default
+2026-12-17T10:55:07.974982Z  INFO jam_manager::manager: runtime room auto-bind: registered dormant owned runtime room peer=default/dark-factory-exposure-59e3fb95 room=1205e5b0-6e6b-4112-8714-db9b103db953 session=default-1205e5b0-6e6b-4112-8714-db9b103db953
+2026-12-17T10:55:07.975463Z  INFO jam_manager::manager: room reconcile requested (#95) scope=dark-factory-exposure-59e3fb95 trigger="room-added"
+2026-12-17T10:55:07.986899Z  INFO jam_daemon: daemon add participant started chat_id=1205e5b0-6e6b-4112-8714-db9b103db953 participant_id=177b4041-2687-486c-b2eb-e64be778025c role=member
+2026-12-17T10:55:08.067329Z  INFO jam_manager::manager: room directory read completed profile=default elapsed_ms=134 member_rooms=0 agent_only_rooms=1 hydrated=true
+2026-12-17T10:55:08.068280Z  INFO jam_manager::manager: room head repair completed profile=default eligible=0 candidates=0 published=0 failures=0 concurrency=24 repair_materialized_heads=false elapsed_ms=0
+2026-12-17T10:55:08.069066Z  INFO jam_manager::manager: human feed directory reconciliation completed profile=default elapsed_ms=136 room_count=1
+2026-12-17T10:55:08.166636Z  INFO jam_manager::manager: runtime room auto-bind: registered dormant owned runtime room peer=default/builder room=1205e5b0-6e6b-4112-8714-db9b103db953 session=default-1205e5b0-6e6b-4112-8714-db9b103db953
+2026-12-17T10:55:08.166981Z  INFO jam_manager::manager: room reconcile requested (#95) scope=builder trigger="room-added"
+2026-12-17T10:55:08.234574Z  INFO jam_manager::manager: room reconcile requested (#95) scope=builder trigger="participant-added"
+2026-12-17T10:55:08.487959Z  INFO jam_daemon: daemon add participant completed chat_id=1205e5b0-6e6b-4112-8714-db9b103db953 participant_id=177b4041-2687-486c-b2eb-e64be778025c elapsed_ms=501
+2026-12-17T10:55:08.489725Z  INFO jam_daemon: daemon add participant started chat_id=1205e5b0-6e6b-4112-8714-db9b103db953 participant_id=487f0449-b45f-4ebd-bb93-a266fbd34469 role=member
+2026-12-17T10:55:08.620380Z  INFO jam_manager::manager: runtime room auto-bind: registered dormant owned runtime room peer=default/checker room=1205e5b0-6e6b-4112-8714-db9b103db953 session=default-1205e5b0-6e6b-4112-8714-db9b103db953
+2026-12-17T10:55:08.620786Z  INFO jam_manager::manager: room reconcile requested (#95) scope=checker trigger="room-added"
+2026-12-17T10:55:08.712736Z  INFO jam_manager::manager: room reconcile requested (#95) scope=checker trigger="participant-added"
+2026-12-17T10:55:09.040578Z  INFO jam_daemon: daemon add participant completed chat_id=1205e5b0-6e6b-4112-8714-db9b103db953 participant_id=487f0449-b45f-4ebd-bb93-a266fbd34469 elapsed_ms=550
+2026-12-17T10:55:09.042389Z  INFO jam_daemon: daemon add participant started chat_id=1205e5b0-6e6b-4112-8714-db9b103db953 participant_id=ccd9111f-fe1f-4cb1-b28b-712f30840a5f role=member
+2026-12-17T10:55:09.299527Z  INFO jam_daemon: daemon add participant completed chat_id=1205e5b0-6e6b-4112-8714-db9b103db953 participant_id=ccd9111f-fe1f-4cb1-b28b-712f30840a5f elapsed_ms=257
+2026-12-17T10:55:56.588327Z  INFO jam_core::engine: inbound room=1205e5b0-6e6b-4112-8714-db9b103db953 msg=59ac5b26-5803-4286-893a-1846f9d22c6e
+2026-12-17T10:55:57.265215Z  INFO jam_manager::manager::skills: planned Band skills for the runtime runtime_session_id=c7797967-d1b3-4b11-84e7-31be5c12a78b added=6 hidden=0 duration_millis=77
+2026-12-17T10:55:57.274646Z  WARN jam_host::runtime_env: no usable executable for this runtime in the workspace it would run in transport="acp" command="codex-acp" cwd=/home/hatch/workspace/dark-factory-exposure kind=NoUsableCopy error=cannot resolve "codex-acp" with any supported compatibility probe. --version: cannot resolve "codex-acp": no file named "codex-acp" is on the PATH your terminal exports. Install it, or set an explicit path to it as the agent's runtime command.; --help: cannot resolve "codex-acp": no file named "codex-acp" is on the PATH your terminal exports. Install it, or set an explicit path to it as the agent's runtime command.
+2026-12-17T10:55:57.274730Z  WARN jam_host::acp: ACP runtime stopped session_id=default-1205e5b0-6e6b-4112-8714-db9b103db953 chat_id=1205e5b0-6e6b-4112-8714-db9b103db953 err=cannot resolve "codex-acp" with any supported compatibility probe. --version: cannot resolve "codex-acp": no file named "codex-acp" is on the PATH your terminal exports. Install it, or set an explicit path to it as the agent's runtime command.; --help: cannot resolve "codex-acp": no file named "codex-acp" is on the PATH your terminal exports. Install it, or set an explicit path to it as the agent's runtime command.
+2026-12-17T10:55:57.274972Z  WARN jam_manager::manager: waking dormant room failed; message stays buffered for retry scope=dark-factory-exposure-59e3fb95 room=1205e5b0-6e6b-4112-8714-db9b103db953 err=host: cannot resolve "codex-acp" with any supported compatibility probe. --version: cannot resolve "codex-acp": no file named "codex-acp" is on the PATH your terminal exports. Install it, or set an explicit path to it as the agent's runtime command.; --help: cannot resolve "codex-acp": no file named "codex-acp" is on the PATH your terminal exports. Install it, or set an explicit path to it as the agent's runtime command.
+2026-12-17T10:57:26.819112Z  INFO jam_manager::manager: ACP registry view assembled entries=47 template_match="" elapsed_ms=5
+2026-12-17T10:57:33.780164Z  INFO jam::hub: hub detach agent_id=85ac603e-82fb-440f-be15-5301ba7770c0
+2026-12-17T10:57:33.909179Z  INFO jam_daemon: stop finished stop=stop default/dark-factory-exposure-59e3fb95 keep=false elapsed_ms=129
+2026-12-17T10:57:33.924689Z  INFO jam::hub: hub detach agent_id=177b4041-2687-486c-b2eb-e64be778025c
+2026-12-17T10:57:34.021703Z  INFO jam_daemon: stop finished stop=stop default/builder keep=false elapsed_ms=97
+2026-12-17T10:57:34.037427Z  INFO jam::hub: hub detach agent_id=487f0449-b45f-4ebd-bb93-a266fbd34469
+2026-12-17T10:57:34.132307Z  INFO jam_daemon: stop finished stop=stop default/checker keep=false elapsed_ms=95
+2026-12-17T10:57:37.072822Z  INFO jam::hub: hub attach agent_id=5274f44d-8a8a-4bd8-89e7-3e6b3735e673
+2026-12-17T10:57:37.249267Z  INFO jam_manager::manager: room reconcile requested (#95) scope=planner trigger="on-ready"
+2026-12-17T10:57:37.250143Z  INFO jam_manager::manager: agent room stops converged with Band profile="default" scope="planner" changed=0 failed=0 elapsed_ms=104
+2026-12-17T10:57:37.883579Z  INFO jam::hub: hub attach agent_id=906fb229-ba8f-41e7-86a6-ee96fa2632a1
+2026-12-17T10:57:38.046371Z  INFO jam_manager::manager: room reconcile requested (#95) scope=builder trigger="on-ready"
+2026-12-17T10:57:38.050782Z  INFO jam_manager::manager: agent room stops converged with Band profile="default" scope="builder" changed=0 failed=0 elapsed_ms=94
+2026-12-17T10:57:38.580919Z  INFO jam::hub: hub attach agent_id=59485f9a-14c5-4e04-947c-2ef0c1089a5a
+2026-12-17T10:57:38.744513Z  INFO jam_manager::manager: room reconcile requested (#95) scope=checker trigger="on-ready"
+2026-12-17T10:57:38.757845Z  INFO jam_manager::manager: agent room stops converged with Band profile="default" scope="checker" changed=0 failed=0 elapsed_ms=104
+2026-12-17T10:57:42.252066Z  INFO jam_manager::manager: human feed reconnect reconciliation started profile=default
+2026-12-17T10:57:42.282053Z  INFO jam_manager::manager: runtime room auto-bind: registered dormant owned runtime room peer=default/planner room=9b822e57-7e67-4c60-9761-1cdef8751ce4 session=default-9b822e57-7e67-4c60-9761-1cdef8751ce4
+2026-12-17T10:57:42.282572Z  INFO jam_manager::manager: room reconcile requested (#95) scope=planner trigger="room-added"
+2026-12-17T10:57:42.310058Z  INFO jam_daemon: daemon add participant started chat_id=9b822e57-7e67-4c60-9761-1cdef8751ce4 participant_id=906fb229-ba8f-41e7-86a6-ee96fa2632a1 role=member
+2026-12-17T10:57:42.392664Z  INFO jam_manager::manager: room directory read completed profile=default elapsed_ms=140 member_rooms=1 agent_only_rooms=1 hydrated=true
+2026-12-17T10:57:42.471694Z  INFO jam_manager::manager: runtime room auto-bind: registered dormant owned runtime room peer=default/builder room=9b822e57-7e67-4c60-9761-1cdef8751ce4 session=default-9b822e57-7e67-4c60-9761-1cdef8751ce4
+2026-12-17T10:57:42.472069Z  INFO jam_manager::manager: room reconcile requested (#95) scope=builder trigger="room-added"
+2026-12-17T10:57:42.512145Z  INFO jam_manager::manager: room head repair completed profile=default eligible=1 candidates=1 published=1 failures=0 concurrency=24 repair_materialized_heads=false elapsed_ms=118
+2026-12-17T10:57:42.512557Z  INFO jam_manager::manager: human feed directory reconciliation completed profile=default elapsed_ms=260 room_count=2
+2026-12-17T10:57:42.635930Z  INFO jam_manager::manager: room reconcile requested (#95) scope=builder trigger="participant-added"
+2026-12-17T10:57:42.866541Z  INFO jam_daemon: daemon add participant completed chat_id=9b822e57-7e67-4c60-9761-1cdef8751ce4 participant_id=906fb229-ba8f-41e7-86a6-ee96fa2632a1 elapsed_ms=556
+2026-12-17T10:57:42.868335Z  INFO jam_daemon: daemon add participant started chat_id=9b822e57-7e67-4c60-9761-1cdef8751ce4 participant_id=59485f9a-14c5-4e04-947c-2ef0c1089a5a role=member
+2026-12-17T10:57:43.009390Z  INFO jam_manager::manager: runtime room auto-bind: registered dormant owned runtime room peer=default/checker room=9b822e57-7e67-4c60-9761-1cdef8751ce4 session=default-9b822e57-7e67-4c60-9761-1cdef8751ce4
+2026-12-17T10:57:43.009683Z  INFO jam_manager::manager: room reconcile requested (#95) scope=checker trigger="room-added"
+2026-12-17T10:57:43.165695Z  INFO jam_manager::manager: room reconcile requested (#95) scope=checker trigger="participant-added"
+2026-12-17T10:57:43.473566Z  INFO jam_daemon: daemon add participant completed chat_id=9b822e57-7e67-4c60-9761-1cdef8751ce4 participant_id=59485f9a-14c5-4e04-947c-2ef0c1089a5a elapsed_ms=605
+2026-12-17T10:57:43.475648Z  INFO jam_daemon: daemon add participant started chat_id=9b822e57-7e67-4c60-9761-1cdef8751ce4 participant_id=ccd9111f-fe1f-4cb1-b28b-712f30840a5f role=member
+2026-12-17T10:57:43.752096Z  INFO jam_daemon: daemon add participant completed chat_id=9b822e57-7e67-4c60-9761-1cdef8751ce4 participant_id=ccd9111f-fe1f-4cb1-b28b-712f30840a5f elapsed_ms=276
+2026-12-17T10:57:48.152522Z  INFO jam_core::engine: inbound room=9b822e57-7e67-4c60-9761-1cdef8751ce4 msg=de8beec8-71db-4f29-81fe-8112f795866e
+2026-12-17T10:57:48.740649Z  INFO jam_manager::manager::skills: planned Band skills for the runtime runtime_session_id=af51c883-07d3-4525-8d95-ef370815e246 added=6 hidden=0 duration_millis=30
+2026-12-17T10:57:53.787825Z  INFO jam_host::runtime_env: resolved the executable for this runtime transport="acp" command="/home/hatch/.jam/acp/antigravity-acp/1.4.0/agy_acp_server.par" program=/home/hatch/.jam/acp/antigravity-acp/1.4.0/agy_acp_server.par link="none" source=OperatorPath version="unknown" cwd=/home/hatch/workspace/dark-factory-exposure
+2026-12-17T10:57:58.153879Z  WARN jam_host::acp_process: ACP agent process exited unsuccessfully program="/home/hatch/.jam/acp/antigravity-acp/1.4.0/agy_acp_server.par" pid=Some(44250) exit_code=None signal=Some(6) stderr_tail="F1217 10:57:57.885983   44250 init_google.cc:394] Check failed: LookupGIDByGroupName(groupname, &new_gid)  Group nobody not found\n*** Check failure stack trace: ***\n    @     0x644b35d9c01d  absl::log_internal::LogMessage::Flush()\n    @     0x644b4216ad28  SwitchGroup()\n    @     0x644b42169d0c  ChangeRootAndUser()\n    @     0x644b4216c647  RealInitGoogle()\n    @     0x644b41c3c678  Run()\n    @     0x644b41c3bdc7  google3_base_python_clif_googleinit_clifwrap::wrapRun()\n    @     0x644b36994c81  PyObject_Vectorcall\n    @     0x644b36970569  _PyEval_EvalFrameDefault\n    @     0x644b3904aa55  PyEval_EvalCode\n    @     0x644b427fccf6  builtin_exec\n    @     0x644b3699429c  PyObject_Vectorcall\n    @     0x644b36967197  _PyEval_EvalFrameDefault\n    @     0x644b369982d7  _PyEval_Vector\n    @     0x644b384bf226  PyObject_CallMethod\n    @     0x644b41f07d53  devtools::python_launcher::Launcher_Main()\n    @     0x772b3e6471ca  (unknown)\n    @     0x772b3e64728b  __libc_start_main\n    @     0x644b3a05e3fa  _start"
+2026-12-17T10:57:58.154080Z  WARN jam_host::acp: ACP connection ended with an error session_id=default-9b822e57-7e67-4c60-9761-1cdef8751ce4 chat_id=9b822e57-7e67-4c60-9761-1cdef8751ce4 phase=Handshake raw=Internal error: {
+  "data": "Process exited with signal: 6 (SIGABRT): F1217 10:57:57.885983   44250 init_google.cc:394] Check failed: LookupGIDByGroupName(groupname, &new_gid)  Group nobody not found\n*** Check failure stack trace: ***\n    @     0x644b35d9c01d  absl::log_internal::LogMessage::Flush()\n    @     0x644b4216ad28  SwitchGroup()\n    @     0x644b42169d0c  ChangeRootAndUser()\n    @     0x644b4216c647  RealInitGoogle()\n    @     0x644b41c3c678  Run()\n    @     0x644b41c3bdc7  google3_base_python_clif_googleinit_clifwrap::wrapRun()\n    @     0x644b36994c81  PyObject_Vectorcall\n    @     0x644b36970569  _PyEval_EvalFrameDefault\n    @     0x644b3904aa55  PyEval_EvalCode\n    @     0x644b427fccf6  builtin_exec\n    @     0x644b3699429c  PyObject_Vectorcall\n    @     0x644b36967197  _PyEval_EvalFrameDefault\n    @     0x644b369982d7  _PyEval_Vector\n    @     0x644b384bf226  PyObject_CallMethod\n    @     0x644b41f07d53  devtools::python_launcher::Launcher_Main()\n    @     0x772b3e6471ca  (unknown)\n    @     0x772b3e64728b  __libc_start_main\n    @     0x644b3a05e3fa  _start",
+  "spawned_at": "/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/agent-client-protocol-0.14.0/src/jsonrpc.rs:1245:39"
+}
+2026-12-17T10:57:58.154217Z  WARN jam_host::acp: ACP runtime stopped session_id=default-9b822e57-7e67-4c60-9761-1cdef8751ce4 chat_id=9b822e57-7e67-4c60-9761-1cdef8751ce4 err=the runtime exited before the ACP handshake. Check that this command speaks ACP: a command without an ACP mode treats the argument as a prompt and exits without a terminal.
+2026-12-17T10:57:58.235806Z  WARN jam_manager::manager: waking dormant room failed; message stays buffered for retry scope=planner room=9b822e57-7e67-4c60-9761-1cdef8751ce4 err=host: runtime: the runtime exited before the ACP handshake. Check that this command speaks ACP: a command without an ACP mode treats the argument as a prompt and exits without a terminal.
+2026-12-17T10:59:38.543208Z  INFO jam_manager::manager::skills: planned Band skills for the runtime runtime_session_id=af51c883-07d3-4525-8d95-ef370815e246 added=6 hidden=0 duration_millis=175
+2026-12-17T10:59:38.577976Z  INFO jam_host::runtime_env: resolved the executable for this runtime transport="acp" command="/home/hatch/.jam/acp/antigravity-acp/1.4.0/agy_acp_server.par" program=/home/hatch/.jam/acp/antigravity-acp/1.4.0/agy_acp_server.par link="none" source=OperatorPath version="unknown" cwd=/home/hatch/workspace/dark-factory-exposure
+2026-12-17T10:59:43.978155Z  WARN jam_host::acp: ACP connection ended with an error session_id=default-9b822e57-7e67-4c60-9761-1cdef8751ce4 chat_id=9b822e57-7e67-4c60-9761-1cdef8751ce4 phase=Handshake raw=Authentication required: {
+  "message": "settings.json (/home/hatch/.gemini/antigravity-acp/settings.json) could not be read, so no auth method was selected: [Errno 13] Permission denied: '/home/hatch/.gemini/antigravity-acp/settings.json'. Fix the file and start a new session."
+}
+2026-12-17T10:59:43.993472Z  WARN jam_host::acp: ACP runtime stopped session_id=default-9b822e57-7e67-4c60-9761-1cdef8751ce4 chat_id=9b822e57-7e67-4c60-9761-1cdef8751ce4 err=this ACP agent is not signed in. Sign in with its own CLI, then test again.
+2026-12-17T10:59:44.018588Z  WARN jam_daemon: local IPC request failed status=500 error_kind="host"
+2026-12-17T10:59:44.018788Z  WARN jam_daemon: local IPC request completed slowly route=/v1/restartSession elapsed_ms=5922 active_at_start=1 active_at_finish=0 status=500
+2026-12-17T11:00:42.284394Z  INFO jam::hub: hub detach agent_id=5274f44d-8a8a-4bd8-89e7-3e6b3735e673
+2026-12-17T11:00:42.491910Z  INFO jam_daemon: stop finished stop=stop default/planner keep=false elapsed_ms=308
+2026-12-17T11:00:42.578498Z  INFO jam::hub: hub detach agent_id=906fb229-ba8f-41e7-86a6-ee96fa2632a1
+2026-12-17T11:00:42.747658Z  INFO jam_daemon: stop finished stop=stop default/builder keep=false elapsed_ms=169
+2026-12-17T11:00:42.854560Z  INFO jam::hub: hub detach agent_id=59485f9a-14c5-4e04-947c-2ef0c1089a5a
+2026-12-17T11:00:43.052547Z  INFO jam_daemon: stop finished stop=stop default/checker keep=false elapsed_ms=199
+2026-12-17T11:00:43.873147Z  INFO jam::hub: hub attach agent_id=7f2c700c-b947-46ca-995f-2a9504a5c815
+2026-12-17T11:00:44.050627Z  INFO jam_manager::manager: room reconcile requested (#95) scope=planner trigger="on-ready"
+2026-12-17T11:00:44.059975Z  INFO jam_manager::manager: agent room stops converged with Band profile="default" scope="planner" changed=0 failed=0 elapsed_ms=113
+2026-12-17T11:00:44.745520Z  INFO jam::hub: hub attach agent_id=85212159-6d44-4e37-b55e-6f90fbd50784
+2026-12-17T11:00:44.952171Z  INFO jam_manager::manager: agent room stops converged with Band profile="default" scope="builder" changed=0 failed=0 elapsed_ms=105
+2026-12-17T11:00:44.958659Z  INFO jam_manager::manager: room reconcile requested (#95) scope=builder trigger="on-ready"
+2026-12-17T11:00:45.574779Z  INFO jam::hub: hub attach agent_id=e2033f9a-f5f6-4ce7-862a-6e0ed9ef4939
+2026-12-17T11:00:45.745288Z  INFO jam_manager::manager: room reconcile requested (#95) scope=checker trigger="on-ready"
+2026-12-17T11:00:45.750917Z  INFO jam_manager::manager: agent room stops converged with Band profile="default" scope="checker" changed=0 failed=0 elapsed_ms=102
+2026-12-17T11:00:49.353601Z  INFO jam_manager::manager: human feed reconnect reconciliation started profile=default
+2026-12-17T11:00:49.354332Z  INFO jam_daemon: daemon add participant started chat_id=6d484126-4f21-424d-b89f-20276879347a participant_id=85212159-6d44-4e37-b55e-6f90fbd50784 role=member
+2026-12-17T11:00:49.452068Z  INFO jam_manager::manager: runtime room auto-bind: registered dormant owned runtime room peer=default/planner room=6d484126-4f21-424d-b89f-20276879347a session=default-6d484126-4f21-424d-b89f-20276879347a
+2026-12-17T11:00:49.452481Z  INFO jam_manager::manager: room reconcile requested (#95) scope=planner trigger="room-added"
+2026-12-17T11:00:49.489860Z  INFO jam_manager::manager: room directory read completed profile=default elapsed_ms=124 member_rooms=2 agent_only_rooms=1 hydrated=true
+2026-12-17T11:00:49.583123Z  INFO jam_manager::manager: runtime room auto-bind: registered dormant owned runtime room peer=default/builder room=6d484126-4f21-424d-b89f-20276879347a session=default-6d484126-4f21-424d-b89f-20276879347a
+2026-12-17T11:00:49.583567Z  INFO jam_manager::manager: room reconcile requested (#95) scope=builder trigger="room-added"
+2026-12-17T11:00:49.945952Z  INFO jam_manager::manager: room reconcile requested (#95) scope=builder trigger="participant-added"
+2026-12-17T11:00:51.465084Z  INFO jam_manager::manager: room head repair completed profile=default eligible=2 candidates=1 published=1 failures=0 concurrency=24 repair_materialized_heads=false elapsed_ms=1969
+2026-12-17T11:00:51.465830Z  INFO jam_manager::manager: human feed directory reconciliation completed profile=default elapsed_ms=2112 room_count=3
+2026-12-17T11:00:52.844370Z  WARN jam_tls: TLS-capable network boundary was slow host="app.band.ai" phase="band_rest" elapsed_ms=2898 outcome="success" reason_code="tls_connection_slow"
+2026-12-17T11:00:52.844358Z  WARN jam_tls: TLS-capable network boundary was slow host="app.band.ai" phase="band_rest" elapsed_ms=3260 outcome="success" reason_code="tls_connection_slow"
+2026-12-17T11:00:53.458453Z  INFO jam_daemon: daemon add participant completed chat_id=6d484126-4f21-424d-b89f-20276879347a participant_id=85212159-6d44-4e37-b55e-6f90fbd50784 elapsed_ms=4104
+2026-12-17T11:00:53.458560Z  WARN jam_daemon: local IPC request completed slowly route=/v1/addParticipant elapsed_ms=4105 active_at_start=1 active_at_finish=0 status=200
+2026-12-17T11:00:53.463541Z  INFO jam_daemon: daemon add participant started chat_id=6d484126-4f21-424d-b89f-20276879347a participant_id=e2033f9a-f5f6-4ce7-862a-6e0ed9ef4939 role=member
+2026-12-17T11:00:55.575078Z  WARN jam_tls: TLS-capable network boundary was slow host="app.band.ai" phase="band_rest" elapsed_ms=2110 outcome="success" reason_code="tls_connection_slow"
+2026-12-17T11:00:55.648362Z  INFO jam_manager::manager: runtime room auto-bind: registered dormant owned runtime room peer=default/checker room=6d484126-4f21-424d-b89f-20276879347a session=default-6d484126-4f21-424d-b89f-20276879347a
+2026-12-17T11:00:55.648751Z  INFO jam_manager::manager: room reconcile requested (#95) scope=checker trigger="room-added"
+2026-12-17T11:00:55.844320Z  INFO jam_manager::manager: room reconcile requested (#95) scope=checker trigger="participant-added"
+2026-12-17T11:00:57.646362Z  INFO jam_daemon: daemon add participant completed chat_id=6d484126-4f21-424d-b89f-20276879347a participant_id=e2033f9a-f5f6-4ce7-862a-6e0ed9ef4939 elapsed_ms=4182
+2026-12-17T11:00:57.646466Z  WARN jam_daemon: local IPC request completed slowly route=/v1/addParticipant elapsed_ms=4184 active_at_start=1 active_at_finish=0 status=200
+2026-12-17T11:00:57.648249Z  INFO jam_daemon: daemon add participant started chat_id=6d484126-4f21-424d-b89f-20276879347a participant_id=ccd9111f-fe1f-4cb1-b28b-712f30840a5f role=member
+2026-12-17T11:00:58.665141Z  INFO jam_daemon: daemon add participant completed chat_id=6d484126-4f21-424d-b89f-20276879347a participant_id=ccd9111f-fe1f-4cb1-b28b-712f30840a5f elapsed_ms=1016
+2026-12-17T11:00:58.665242Z  WARN jam_daemon: local IPC request completed slowly route=/v1/addParticipant elapsed_ms=1017 active_at_start=1 active_at_finish=0 status=200
+2026-12-17T11:01:03.344023Z  INFO jam_core::engine: inbound room=6d484126-4f21-424d-b89f-20276879347a msg=87c9425b-07c0-4d38-9b29-1120b085ebe3
+2026-12-17T11:01:04.295574Z  INFO jam_manager::manager::skills: planned Band skills for the runtime runtime_session_id=c61841b4-c6aa-43c0-94a3-841be431eac5 added=6 hidden=0 duration_millis=146
+2026-12-17T11:01:04.359149Z  INFO jam_host::runtime_env: resolved the executable for this runtime transport="acp" command="/home/hatch/.jam/acp/antigravity-acp/1.4.0/agy_acp_server.par" program=/home/hatch/.jam/acp/antigravity-acp/1.4.0/agy_acp_server.par link="none" source=OperatorPath version="unknown" cwd=/home/hatch/workspace/dark-factory-exposure
+2026-12-17T11:01:23.576785Z  WARN jam_host::acp: ACP connection ended with an error session_id=default-6d484126-4f21-424d-b89f-20276879347a chat_id=6d484126-4f21-424d-b89f-20276879347a phase=Handshake raw=Authentication required: {
+  "message": "settings.json (/home/hatch/.gemini/antigravity-acp/settings.json) could not be read, so no auth method was selected: [Errno 13] Permission denied: '/home/hatch/.gemini/antigravity-acp/settings.json'. Fix the file and start a new session."
+}
+2026-12-17T11:01:23.577425Z  WARN jam_host::acp: ACP runtime stopped session_id=default-6d484126-4f21-424d-b89f-20276879347a chat_id=6d484126-4f21-424d-b89f-20276879347a err=this ACP agent is not signed in. Sign in with its own CLI, then test again.
+2026-12-17T11:01:23.606305Z  WARN jam_manager::manager: waking dormant room failed; message stays buffered for retry scope=planner room=6d484126-4f21-424d-b89f-20276879347a err=host: runtime: this ACP agent is not signed in. Sign in with its own CLI, then test again.
+2026-12-17T11:02:02.218541Z  INFO jam_manager::manager::acp_install: ACP agent sign-in started registry_id="antigravity-acp"
+2026-12-17T11:02:07.346221Z  INFO jam_host::runtime_env: resolved the executable for this runtime transport="acp" command="/home/hatch/.jam/acp/antigravity-acp/1.4.0/agy_acp_server.par" program=/home/hatch/.jam/acp/antigravity-acp/1.4.0/agy_acp_server.par link="none" source=OperatorPath version="unknown" cwd=/home/hatch/.jam/acp/.sign-in
+2026-12-17T11:02:18.574442Z  INFO jam::hub: hub detach agent_id=7f2c700c-b947-46ca-995f-2a9504a5c815
+2026-12-17T11:02:18.852796Z  INFO jam_daemon: stop finished stop=stop default/planner keep=false elapsed_ms=402
+2026-12-17T11:02:18.895946Z  INFO jam::hub: hub detach agent_id=85212159-6d44-4e37-b55e-6f90fbd50784
+2026-12-17T11:02:19.023848Z  INFO jam_daemon: stop finished stop=stop default/builder keep=false elapsed_ms=128
+2026-12-17T11:02:19.065435Z  INFO jam::hub: hub detach agent_id=e2033f9a-f5f6-4ce7-862a-6e0ed9ef4939
+2026-12-17T11:02:19.210897Z  INFO jam_daemon: stop finished stop=stop default/checker keep=false elapsed_ms=149
+2026-12-17T11:02:20.002759Z  INFO jam::hub: hub attach agent_id=2b1d485a-ac5e-4919-93e6-33383eccc69e
+2026-12-17T11:02:20.185685Z  INFO jam_manager::manager: agent room stops converged with Band profile="default" scope="planner" changed=0 failed=0 elapsed_ms=111
+2026-12-17T11:02:20.199682Z  INFO jam_manager::manager: room reconcile requested (#95) scope=planner trigger="on-ready"
+2026-12-17T11:02:20.858603Z  INFO jam::hub: hub attach agent_id=47c22bc1-a8e6-4460-a74c-6c73c10eff71
+2026-12-17T11:02:21.044386Z  INFO jam_manager::manager: agent room stops converged with Band profile="default" scope="builder" changed=0 failed=0 elapsed_ms=100
+2026-12-17T11:02:21.052046Z  INFO jam_manager::manager: room reconcile requested (#95) scope=builder trigger="on-ready"
+2026-12-17T11:02:21.664779Z  INFO jam::hub: hub attach agent_id=b07b9d64-309d-4453-aed2-bd12e7c783aa
+2026-12-17T11:02:21.846782Z  INFO jam_manager::manager: agent room stops converged with Band profile="default" scope="checker" changed=0 failed=0 elapsed_ms=100
+2026-12-17T11:02:21.859905Z  INFO jam_manager::manager: room reconcile requested (#95) scope=checker trigger="on-ready"
+2026-12-17T11:02:24.323808Z  INFO jam_manager::manager: human feed reconnect reconciliation started profile=default
+2026-12-17T11:02:24.356425Z  INFO jam_manager::manager: runtime room auto-bind: registered dormant owned runtime room peer=default/planner room=41365016-af59-41d0-9983-cbc249e1df22 session=default-41365016-af59-41d0-9983-cbc249e1df22
+2026-12-17T11:02:24.356827Z  INFO jam_manager::manager: room reconcile requested (#95) scope=planner trigger="room-added"
+2026-12-17T11:02:24.378524Z  INFO jam_daemon: daemon add participant started chat_id=41365016-af59-41d0-9983-cbc249e1df22 participant_id=47c22bc1-a8e6-4460-a74c-6c73c10eff71 role=member
+2026-12-17T11:02:24.494751Z  INFO jam_manager::manager: room directory read completed profile=default elapsed_ms=170 member_rooms=3 agent_only_rooms=1 hydrated=true
+2026-12-17T11:02:24.545904Z  INFO jam_manager::manager: runtime room auto-bind: registered dormant owned runtime room peer=default/builder room=41365016-af59-41d0-9983-cbc249e1df22 session=default-41365016-af59-41d0-9983-cbc249e1df22
+2026-12-17T11:02:24.546280Z  INFO jam_manager::manager: room reconcile requested (#95) scope=builder trigger="room-added"
+2026-12-17T11:02:24.623832Z  INFO jam_manager::manager: room reconcile requested (#95) scope=builder trigger="participant-added"
+2026-12-17T11:02:24.629537Z  INFO jam_manager::manager: room head repair completed profile=default eligible=3 candidates=1 published=1 failures=0 concurrency=24 repair_materialized_heads=false elapsed_ms=123
+2026-12-17T11:02:24.630030Z  INFO jam_manager::manager: human feed directory reconciliation completed profile=default elapsed_ms=306 room_count=4
+2026-12-17T11:02:24.873594Z  INFO jam_daemon: daemon add participant completed chat_id=41365016-af59-41d0-9983-cbc249e1df22 participant_id=47c22bc1-a8e6-4460-a74c-6c73c10eff71 elapsed_ms=495
+2026-12-17T11:02:24.876029Z  INFO jam_daemon: daemon add participant started chat_id=41365016-af59-41d0-9983-cbc249e1df22 participant_id=b07b9d64-309d-4453-aed2-bd12e7c783aa role=member
+2026-12-17T11:02:25.024237Z  INFO jam_manager::manager: runtime room auto-bind: registered dormant owned runtime room peer=default/checker room=41365016-af59-41d0-9983-cbc249e1df22 session=default-41365016-af59-41d0-9983-cbc249e1df22
+2026-12-17T11:02:25.024613Z  INFO jam_manager::manager: room reconcile requested (#95) scope=checker trigger="room-added"
+2026-12-17T11:02:25.149228Z  INFO jam_manager::manager: room reconcile requested (#95) scope=checker trigger="participant-added"
+2026-12-17T11:02:25.456608Z  INFO jam_daemon: daemon add participant completed chat_id=41365016-af59-41d0-9983-cbc249e1df22 participant_id=b07b9d64-309d-4453-aed2-bd12e7c783aa elapsed_ms=580
+2026-12-17T11:02:25.458752Z  INFO jam_daemon: daemon add participant started chat_id=41365016-af59-41d0-9983-cbc249e1df22 participant_id=ccd9111f-fe1f-4cb1-b28b-712f30840a5f role=member
+2026-12-17T11:02:25.735938Z  INFO jam_daemon: daemon add participant completed chat_id=41365016-af59-41d0-9983-cbc249e1df22 participant_id=ccd9111f-fe1f-4cb1-b28b-712f30840a5f elapsed_ms=277
+2026-12-17T11:02:33.190855Z  INFO jam_core::engine: inbound room=41365016-af59-41d0-9983-cbc249e1df22 msg=b67c6931-574e-4315-bab3-c12552413d1a
+2026-12-17T11:02:33.796569Z  INFO jam_manager::manager::skills: planned Band skills for the runtime runtime_session_id=66018188-de8c-4e90-8192-35e7df83ced1 added=6 hidden=0 duration_millis=40
+2026-12-17T11:02:34.851504Z  INFO jam_host::runtime_env: resolved the executable for this runtime transport="acp" command="/home/hatch/.local/bin/agy" program=/home/hatch/.local/bin/agy link="none" source=OperatorPath version="1.5.32" cwd=/home/hatch/workspace/dark-factory-exposure
+2026-12-17T11:02:50.236466Z  INFO jam_core::engine: re-delivering un-acked queue to host peer=default/planner count=1
+2026-12-17T11:02:50.263037Z  INFO jam_manager::manager: recorded runtime-reported identity peer=default/planner session=default-41365016-af59-41d0-9983-cbc249e1df22 provider="antigravityacpserver" previous="acp" agent_version=1.5.32
+2026-12-17T11:02:50.377580Z  INFO jam_manager::manager: woke dormant owned runtime (resumed) scope=planner room=41365016-af59-41d0-9983-cbc249e1df22
+2026-12-17T11:02:50.587608Z  INFO jam_manager::manager: recorded runtime session id peer=default/planner session=default-41365016-af59-41d0-9983-cbc249e1df22 uuid=f38c6223-c55b-4fbf-8d47-2fda19b407f4

@@ -1,3 +1,7 @@
+Harness: Google Antigravity
+Model: gemini-4-neon-high
+Effort: high
+
 # Seat mandate — Builder
 
 You own implementation of the one stage the Planner handed you. Nothing else.
