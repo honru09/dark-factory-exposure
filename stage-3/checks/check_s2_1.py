@@ -459,7 +459,7 @@ def test_http_api_ecosystems_and_invariants() -> None:
                     idem_key="rel-plain-1",
                 )
                 assert st == 201 and b == {
-                    "release": {"ecosystem": "plain", "package": "libz", "version": "1.0.0", "day": 1}
+                    "release": {"ecosystem": "plain", "package": "libz", "version": "1.0.0", "day": 1, "requires": []}
                 }
                 # Invalid ecosystems -> 422
                 for bad_eco in ("npm", "", "PLAIN", None, 123):
@@ -486,6 +486,7 @@ def test_http_api_ecosystems_and_invariants() -> None:
                         "package": "libz",
                         "version": ver,
                         "day": 1,
+                        "requires": [],
                     }
                 st, b = cli.request(
                     "POST",
