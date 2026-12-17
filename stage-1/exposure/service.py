@@ -17,6 +17,7 @@ from .errors import (
 )
 from .store import Caller, ExposureStore
 from .validation import (
+    MAX_INT64,
     VersionTuple,
     canonical_json,
     parse_exposures_query,
@@ -72,6 +73,10 @@ class HttpResponse:
     @staticmethod
     def from_error(err: ApiError) -> HttpResponse:
         return HttpResponse(status=err.status, body=err.to_json().encode("utf-8"))
+
+
+def _db_int(val: int) -> int | str:
+    return val if val <= MAX_INT64 else str(val)
 
 
 def _extract_bearer_token(auth_headers: list[str] | None) -> str:
@@ -580,8 +585,8 @@ class ExposureService:
                 "FROM deployment_packages WHERE package = ?",
                 (package,),
             ).fetchall()
-            fix_by = day + sla_days_for_severity(severity)
-            new_exposures: list[tuple[str, str, str, int, int]] = []
+            fix_by = _db_int(day + sla_days_for_severity(severity))
+            new_exposures: list[tuple[str, str, str, int, int | str]] = []
             for row in running:
                 ver: VersionTuple = (int(row["major"]), int(row["minor"]), int(row["patch"]))
                 if version_in_ranges(ver, parsed_ranges):
@@ -824,7 +829,7 @@ class ExposureService:
                             adv_id,
                             matching[adv_id][0],
                             day,
-                            day + sla_days_for_severity(matching[adv_id][1]),
+                            _db_int(day + sla_days_for_severity(matching[adv_id][1])),
                         )
                         for adv_id in to_open
                     ],
