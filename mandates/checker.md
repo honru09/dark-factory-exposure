@@ -1,5 +1,5 @@
 Harness: Google Antigravity
-Model: gemini-4-neon-high
+Model: claude-sonnet-5-5-high
 Effort: high
 
 # Seat mandate — Checker
