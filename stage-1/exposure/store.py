@@ -54,6 +54,44 @@ CREATE TABLE IF NOT EXISTS releases (
 CREATE INDEX IF NOT EXISTS idx_releases_pkg_ver
     ON releases (package, major, minor, patch);
 
+CREATE TABLE IF NOT EXISTS advisories (
+    advisory_id TEXT PRIMARY KEY,
+    package TEXT NOT NULL,
+    ranges_json TEXT NOT NULL,
+    severity INTEGER NOT NULL CHECK (severity BETWEEN 0 AND 100),
+    likelihood INTEGER NOT NULL CHECK (likelihood BETWEEN 0 AND 1000),
+    published_day INTEGER NOT NULL,
+    exploited_day INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_advisories_package
+    ON advisories (package);
+
+CREATE TABLE IF NOT EXISTS deployment_packages (
+    deployment_id TEXT NOT NULL REFERENCES deployments(deployment_id),
+    package TEXT NOT NULL,
+    version TEXT NOT NULL,
+    major INTEGER NOT NULL,
+    minor INTEGER NOT NULL,
+    patch INTEGER NOT NULL,
+    PRIMARY KEY (deployment_id, package)
+);
+
+CREATE INDEX IF NOT EXISTS idx_dep_pkg_package
+    ON deployment_packages (package);
+
+CREATE TABLE IF NOT EXISTS exposures (
+    deployment_id TEXT NOT NULL REFERENCES deployments(deployment_id),
+    advisory_id TEXT NOT NULL REFERENCES advisories(advisory_id),
+    package TEXT NOT NULL,
+    opened_day INTEGER NOT NULL,
+    fix_by INTEGER NOT NULL,
+    PRIMARY KEY (deployment_id, advisory_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_exposures_advisory
+    ON exposures (advisory_id);
+
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     caller_id TEXT NOT NULL REFERENCES callers(caller_id),
     idempotency_key TEXT NOT NULL,
