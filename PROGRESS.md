@@ -24,3 +24,5 @@ Prize $10,000. Scoring: process 74% / Exposure 26% (per 12-15 reveal check).
 - Mandates updated with Harness/Model/Effort headers (generic content unchanged).
 - Seats recreated on `agy acp` runtime (CLI sign-in reused); submitted-run room 41365016-af59-41d0-9983-cbc249e1df22, Stage 1 dispatch sent 2026-12-17 ~20:02 JST, Planner awake and working.
 - Note: no Docker on this VM; seats must still ship Dockerfile+RUN.md, container build unverified locally.
+- 20:13 JST: Builder S1.1 handed to Checker (commit 9b7332d), Checker clean-state check PASSED. Monitor continues; dispatch stage 2-4 specs sequentially as each stage ledger posts.
+- Remaining submission items: room.json (download from BAND console after run), usage.json (Antigravity seats: report in FACTORY.md per guide), PDF, YouTube video ≤5min showing room, harness check (not run: challenge code flagged by safety check, needs user go-ahead).
