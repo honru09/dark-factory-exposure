@@ -39,6 +39,7 @@ class ExposureHTTPServer(ThreadingHTTPServer):
 
 class ExposureRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
     server: ExposureHTTPServer
 
     def log_message(self, format: str, *args: Any) -> None:
