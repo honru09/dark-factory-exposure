@@ -243,6 +243,16 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                 resp = service.handle_get_summary(
                     auth_headers=auth_headers,
                 )
+            elif path == "/plans":
+                if method != "POST":
+                    raise method_not_allowed()
+                raw_body = self._read_body()
+                resp = service.handle_post_plans(
+                    path=path,
+                    auth_headers=auth_headers,
+                    idempotency_headers=idem_headers,
+                    raw_body=raw_body,
+                )
             else:
                 raise not_found()
         except ApiError as err:

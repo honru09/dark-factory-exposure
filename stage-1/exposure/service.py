@@ -15,6 +15,7 @@ from .errors import (
     unauthenticated,
     validation_failed,
 )
+from .planner import compute_plan
 from .store import Caller, ExposureStore
 from .validation import (
     VersionTuple,
@@ -55,6 +56,7 @@ EXPLOITED_REQUIRED_KEYS = {"day"}
 SCANS_REQUIRED_KEYS = {"day", "packages"}
 SCAN_PACKAGE_KEYS = {"package", "version"}
 CHANGES_ALLOWED_KEYS = {"day", "criticality", "windows"}
+PLANS_REQUIRED_KEYS = {"day", "slots"}
 
 
 @dataclass(frozen=True)
@@ -165,6 +167,7 @@ class ExposureService:
             deployments.append((dep_id, dep_team, criticality, json.dumps(windows)))
 
         with self.store.write_transaction() as conn:
+            conn.execute("DELETE FROM plans")
             conn.execute("DELETE FROM exposures")
             conn.execute("DELETE FROM deployment_packages")
             conn.execute("DELETE FROM advisories")
@@ -1095,4 +1098,63 @@ class ExposureService:
             auth_headers=auth_headers,
             allowed_roles={"ops"},
             handler=_run,
+        )
+
+    # --- POST /plans (§10, §14) ---
+
+    def handle_post_plans(
+        self,
+        *,
+        path: str,
+        auth_headers: list[str] | None,
+        idempotency_headers: list[str] | None,
+        raw_body: bytes,
+    ) -> HttpResponse:
+        def _validate(obj: dict[str, Any]) -> tuple[int, tuple[int, int]]:
+            require_exact_keys(obj, PLANS_REQUIRED_KEYS, context="plans body")
+            day = validate_day(obj["day"])
+            slots = validate_strict_int(obj["slots"], "slots", min_val=0, max_val=1000)
+            return day, (day, slots)
+
+        def _domain(
+            conn: sqlite3.Connection,
+            _caller: Caller,
+            _path_ctx: Any,
+            data: tuple[int, int],
+        ) -> tuple[int, dict[str, Any]]:
+            day, slots = data
+            exists = conn.execute(
+                "SELECT 1 FROM plans WHERE day = ?", (day,)
+            ).fetchone()
+            if exists is not None:
+                raise conflict(
+                    "already_planned", f"A plan already exists for day {day}"
+                )
+
+            upgrades = compute_plan(conn, day, slots)
+            upgrades_json = json.dumps(
+                upgrades, separators=(",", ":"), ensure_ascii=False
+            )
+            conn.execute(
+                "INSERT INTO plans (day, slots, upgrades_json) VALUES (?, ?, ?)",
+                (day, slots, upgrades_json),
+            )
+            return 201, {
+                "plan": {
+                    "day": day,
+                    "slots": slots,
+                    "upgrades": upgrades,
+                }
+            }
+
+        return self.execute_mutating(
+            method="POST",
+            path=path,
+            auth_headers=auth_headers,
+            idempotency_headers=idempotency_headers,
+            raw_body=raw_body,
+            allowed_roles={"ops"},
+            resolve_path_ids=None,
+            validate_body=_validate,
+            execute_domain=_domain,
         )
