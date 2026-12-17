@@ -7,6 +7,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from .dashboard import DASHBOARD_BYTES
 from .errors import (
     ApiError,
     conflict,
@@ -110,6 +111,13 @@ class ExposureService:
 
     def handle_health(self) -> HttpResponse:
         return HttpResponse.json(200, {"status": "ok"})
+
+    def handle_dashboard(self) -> HttpResponse:
+        return HttpResponse(
+            status=200,
+            body=DASHBOARD_BYTES,
+            content_type="text/html; charset=utf-8",
+        )
 
     def handle_test_reset(self, raw_body: bytes) -> HttpResponse:
         obj = parse_json_object(raw_body)

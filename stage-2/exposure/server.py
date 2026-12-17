@@ -176,6 +176,10 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                 if method not in ("GET", "HEAD"):
                     raise method_not_allowed()
                 resp = service.handle_health()
+            elif path == "/dashboard":
+                if method not in ("GET", "HEAD"):
+                    raise method_not_allowed()
+                resp = service.handle_dashboard()
             elif path == "/_test/reset":
                 if method != "POST":
                     raise method_not_allowed()
