@@ -498,8 +498,8 @@ def test_live_stage1_to_stage2_upgrade() -> None:
                 st, exp_s2_bytes = c2a.request_raw("GET", "/_test/export")
                 assert st == 200
                 exp_s2_obj = json.loads(exp_s2_bytes.decode("utf-8"))
-                assert exp_s2_obj["format"] == "exposure-stage2-export"
-                assert exp_s2_obj["schema_version"] == 2
+                assert exp_s2_obj["format"] == "exposure-stage3-export"
+                assert exp_s2_obj["schema_version"] == 3
 
                 st, _ = c2b.request("POST", "/_test/import", raw_body=exp_s2_bytes)
                 assert st == 204
@@ -565,7 +565,7 @@ def test_stage2_roundtrip_methods_and_invalid_422s() -> None:
             try:
                 # 2. Empty post-boot round-trip
                 st, empty_v2 = ca.request("GET", "/_test/export")
-                assert st == 200 and empty_v2["format"] == "exposure-stage2-export"
+                assert st == 200 and empty_v2["format"] == "exposure-stage3-export"
                 assert empty_v2["state"]["freezes"] == [] and empty_v2["state"]["callers"] == []
 
                 # Populate A with full Stage-2 features:
