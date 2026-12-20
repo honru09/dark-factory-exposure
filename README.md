@@ -1,10 +1,27 @@
 # Dark Factory — Exposure
 
-A three-seat coding-agent factory (Planner / Builder / Checker) in BAND
+A three-seat coding-agent factory (Planner / Builder / Checker) in Band
 Desktop building the Exposure backend: fleet software inventory, security
-advisory matching, and a ranked patch-today list.
+advisory matching, and a ranked patch-today list. Each stage folder is a
+complete, standalone service (Dockerfile, RUN.md, source) that builds and
+serves from a clean container with no outbound network.
 
-- `mandates/` — generic seat mandates (no task detail)
-- `FACTORY.md` — how the factory runs
-- `STAGES.md` — stage sequencing
-- `PROGRESS.md` — run log
+## How to read this repository
+- `FACTORY.md` — the factory: seats, design choices, costs, failure handling
+- `mandates/` — generic seat mandates (no task detail), one per seat
+- `room.json` — the submitted room, downloaded unchanged from Band
+- `usage.json` — token usage per model (Antigravity seats are reported in
+  `FACTORY.md`, as they do not appear in harness usage)
+- `stage-1/` … `stage-4/` — one complete service per completed stage;
+  each stage carries the previous one forward and widens it
+- `PROGRESS.md` — operator run log (dispatches, quota pauses, ledgers)
+- `STAGES.md` — initial stage sequencing draft
+
+## Status
+Stage 1 and Stage 2 complete and Checker-passed; Stage 3 resumed
+2026-12-21 after a quota pause, Stage 4 follows its ledger. See
+`PROGRESS.md` for the stage ledgers and commit hashes.
+
+## Video
+To be linked here once uploaded (≤5 minutes, shows the room, a seat
+handoff, and the result).

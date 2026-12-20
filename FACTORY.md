@@ -1,10 +1,11 @@
-# FACTORY.md (skeleton — fill the bracketed parts after kick-off)
+# FACTORY.md
 
 ## What this factory is
-A three-seat coding-agent band that takes one written job brief, plans it
-into verifiable stages, builds it stage by stage, and independently checks
-each stage before the next begins. The mandates are generic: they describe
-roles and handoffs, never the current job.
+A three-seat coding-agent band in Band Desktop that takes one written job
+brief, plans it into verifiable stages, builds it stage by stage, and
+independently checks each stage before the next begins. The mandates are
+generic: they describe roles and handoffs, never the current job. Point the
+same three mandates at a different brief and the factory runs the same way.
 
 ## Seats
 | Seat | Mandate | Owns | Hands to |
@@ -13,13 +14,80 @@ roles and handoffs, never the current job.
 | Builder | mandates/builder.md | implementation of one stage at a time | Checker |
 | Checker | mandates/checker.md | independent verification, evidence | Planner |
 
+All three seats run the same harness (Google Antigravity, via Band
+Desktop's ACP runtime) so any seat can be re-pointed at another model pool
+without changing the factory. The mandates name the harness, model and
+effort each seat runs; the only human inputs during the submitted run were
+one dispatch message per stage plus infrastructure notes when quota pools
+or the local daemon died (no steering, no debugging hints, no code).
+
 ## How a job runs
-1. The brief is pasted into the room unchanged. [link/quote after kick-off]
-2. Planner posts acceptance criteria, constraints, and the stage list.
-3. Builder implements one stage; Checker re-runs it from clean state.
-4. Failures loop back with verbatim evidence; two failed rounds trigger a
-   re-plan, not a third identical retry.
-5. Final end-to-end pass by the Checker; Planner posts the stage ledger.
+1. The stage brief is dispatched into the room unchanged, with the spec
+   path, the result repository path, and the deliverable shape.
+2. Planner posts acceptance criteria, constraints, and the sub-stage list,
+   then hands one sub-stage at a time to Builder.
+3. Builder implements, runs its own check, commits in small described
+   steps, and hands Checker the commit, the run instructions and the exact
+   proving command.
+4. Checker re-runs everything from clean state, offline, following only
+   Builder's written instructions, and reports pass/fail with verbatim
+   evidence. Failures loop back to Builder with the failing evidence
+   attached; two failed rounds on the same sub-stage trigger a re-plan,
+   not a third identical retry.
+5. Planner posts the final stage ledger when Checker passes. Only then is
+   the next stage dispatched.
+
+## Design choices and what they cost
+- **One stage in flight.** Slower than parallel seats, but every handoff
+  carries the whole task and the ledger is unambiguous about what passed.
+- **Checker never fixes.** Verification stays independent; a defect is
+  only closed by Builder's fix plus a check that would have caught it.
+- **Evidence over claims.** A pass without the command and observed output
+  does not count, which makes the room log itself the audit trail.
+- **Generic mandates, specific dispatch.** The mandates contain no track
+  vocabulary; everything job-specific lives in the dispatch message and
+  the spec file it points at.
+- **Small commits under `stage-N/` only.** Infrastructure files (daemon
+  log, mandates, progress log) are committed separately by the operator,
+  so seat-authored code is distinguishable in history.
+
+## How the factory catches and recovers from bad work
+- Stage 1, S1.2: Checker failed Builder's first version on exact integer
+  coercion semantics; Builder fixed the root cause and Checker re-passed.
+- Stage 1, S1.3: Checker failed an HTTP/1.1 keep-alive bug (unread body
+  on error responses); fixed and re-passed. Both reworks are in the room
+  log and the commit history.
+- Quota exhaustion: when a model pool ran dry mid-stage, seats were
+  switched to another pool (see below) and nudged to resume from the
+  uncommitted working tree, which was preserved, never discarded.
+- Daemon/relay death: the local Band daemon and its CONNECT relay died
+  several times from service restarts; each time they were restored and
+  seats reconnected before work resumed. One queued message could not be
+  re-delivered after a restart, so a single infrastructure nudge asked
+  Checker to continue its recheck — no stage job change.
+
+## Models, time and spend
+Seats ran Google Antigravity (ACP) throughout. Because Antigravity is not
+Claude Code or Codex, seat usage does not appear in `usage.json`; it is
+reported here instead, per the participant guide.
+
+- Main model: `gemini-4-neon-high` (Stages 1-2 and the Stage 3 resume).
+- Brief quota-driven switches during Stage 3: `claude-sonnet-5-5`,
+  then `gemini-4-carbon`, then `gemini-4-hydrogen`, each stopped when its
+  pool was exhausted; work resumed on `gemini-4-neon-high` after the
+  weekly quota reset on 2026-12-21.
+- Spend: seats ran on a flat-rate subscription's quota pools, not
+  per-token billing, so there is no per-token invoice to report. The
+  binding cost was quota: the Gemini weekly pool and the Claude weekly
+  pool were both exhausted mid-Stage-3, pausing the run from
+  2026-12-18 03:51 JST until the 2026-12-21 07:40 JST reset.
+- Measured stage time (dispatch to Planner ledger, room log):
+  Stage 1 about 71 minutes (2026-12-17 20:02-21:13 JST, two reworks);
+  Stage 2 about 43 minutes (21:16-21:59 JST, zero rework);
+  Stage 3 dispatched 22:01 JST, S3.1 passed before the quota pause,
+  resumed 2026-12-21 07:49 JST. Final Stage 3/4 times are recorded in
+  PROGRESS.md; note delivery time as read from the room log includes the
+  quota pause.
 
 ## Guardrails
 - No human steering during the run; assumptions are stated in-room.
@@ -28,7 +96,11 @@ roles and handoffs, never the current job.
 - Small described commits; every stage check is a runnable command.
 
 ## This run
-- Job: [one line after reveal]
-- Stages passed: [x/y, filled at the end]
-- Room export: [path in repo]
-- Video: [link, includes room recording]
+- Job: Exposure backend, four stages (engine / persistence / real-time
+  scale / production reliability), one `stage-N/` folder per stage.
+- Stages passed: Stage 1 and Stage 2 complete (see PROGRESS.md ledgers);
+  Stage 3 in progress at resume, Stage 4 to follow its ledger.
+- Room export: `room.json` at the repository root, downloaded from the
+  Band console after the run (refreshed at the end).
+- Video: link recorded in README.md once uploaded; shows the room, a
+  seat handoff, and the result.
