@@ -13,7 +13,8 @@ from typing import Iterator
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS meta (
     id INTEGER PRIMARY KEY CHECK (id = 1),
-    highest_accepted_day INTEGER NOT NULL
+    highest_accepted_day INTEGER NOT NULL,
+    min_as_of_day INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS callers (
@@ -289,8 +290,18 @@ class ExposureStore:
                             "ALTER TABLE releases "
                             "ADD COLUMN requires_json TEXT NOT NULL DEFAULT '[]'"
                         )
+                    meta_cols = {
+                        r["name"]
+                        for r in conn.execute("PRAGMA table_info(meta)").fetchall()
+                    }
+                    if "min_as_of_day" not in meta_cols:
+                        conn.execute(
+                            "ALTER TABLE meta "
+                            "ADD COLUMN min_as_of_day INTEGER NOT NULL DEFAULT 0"
+                        )
                     conn.execute(
-                        "INSERT OR IGNORE INTO meta (id, highest_accepted_day) VALUES (1, 0)"
+                        "INSERT OR IGNORE INTO meta (id, highest_accepted_day, min_as_of_day) "
+                        "VALUES (1, 0, 0)"
                     )
                     rebuild_history_if_missing(conn)
                     conn.execute("COMMIT")
@@ -354,6 +365,13 @@ class ExposureStore:
             "SELECT highest_accepted_day FROM meta WHERE id = 1"
         ).fetchone()
         return int(row["highest_accepted_day"]) if row is not None else 0
+
+    @staticmethod
+    def get_min_as_of_day(conn: sqlite3.Connection) -> int:
+        row = conn.execute(
+            "SELECT min_as_of_day FROM meta WHERE id = 1"
+        ).fetchone()
+        return int(row["min_as_of_day"]) if row is not None else 0
 
     @staticmethod
     def advance_highest_accepted_day(conn: sqlite3.Connection, day: int) -> None:

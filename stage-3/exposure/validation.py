@@ -233,14 +233,20 @@ def validate_requires(
     return result
 
 
-def parse_as_of_values(values: list[str], highest_day: int) -> int:
-    """Validate a collected `as_of` query parameter: exactly one day 0..highest."""
+def parse_as_of_values(
+    values: list[str], highest_day: int, min_day: int = 0
+) -> int:
+    """Validate a collected `as_of` query parameter: exactly one day min_day..highest_day."""
     if len(values) != 1:
         raise validation_failed("Query parameter 'as_of' must be given once")
     raw = values[0]
     if not AS_OF_RE.match(raw):
         raise validation_failed("Query parameter 'as_of' must be a non-negative integer")
     as_of = int(raw)
+    if as_of < min_day:
+        raise validation_failed(
+            f"Query parameter 'as_of' must be at least {min_day}"
+        )
     if as_of > highest_day:
         raise validation_failed(
             f"Query parameter 'as_of' must be at most the highest accepted day {highest_day}"

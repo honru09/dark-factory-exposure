@@ -206,8 +206,8 @@ class ExposureService:
             conn.execute("DELETE FROM callers")
             conn.execute("DELETE FROM used_tokens")
             conn.execute(
-                "INSERT INTO meta (id, highest_accepted_day) VALUES (1, 0) "
-                "ON CONFLICT(id) DO UPDATE SET highest_accepted_day = 0"
+                "INSERT INTO meta (id, highest_accepted_day, min_as_of_day) VALUES (1, 0, 0) "
+                "ON CONFLICT(id) DO UPDATE SET highest_accepted_day = 0, min_as_of_day = 0"
             )
 
             conn.executemany(
@@ -251,7 +251,8 @@ class ExposureService:
         validated = parse_and_validate_import(raw_body)
         with self.store.write_transaction() as conn:
             apply_validated_import(conn, validated)
-            rebuild_history_from_current_state(conn)
+            if validated["rebuild_history"]:
+                rebuild_history_from_current_state(conn)
         return HttpResponse(status=204, body=None)
 
     # --- Strict §4 authenticated mutating pipeline ---
@@ -549,7 +550,7 @@ class ExposureService:
     def _resolve_as_of(
         self, conn: sqlite3.Connection, values: list[str] | None
     ) -> int | None:
-        """Validate `as_of` (422 unless one day 0..highest). None means "now".
+        """Validate `as_of` (422 unless one day min_as_of_day..highest). None means "now".
 
         `as_of` equal to the highest accepted day is the live view by definition, so it
         is served by the live path and is identical to a request without `as_of`.
@@ -557,7 +558,8 @@ class ExposureService:
         if values is None:
             return None
         highest = self.store.get_highest_accepted_day(conn)
-        as_of = parse_as_of_values(values, highest)
+        min_day = self.store.get_min_as_of_day(conn)
+        as_of = parse_as_of_values(values, highest, min_day)
         return None if as_of == highest else as_of
 
     @staticmethod
