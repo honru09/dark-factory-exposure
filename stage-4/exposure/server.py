@@ -1,4 +1,4 @@
-"""HTTP/1.1 ThreadingHTTPServer for the Exposure Stage 3 backend."""
+"""HTTP/1.1 ThreadingHTTPServer for the Exposure Stage 4 backend."""
 
 from __future__ import annotations
 

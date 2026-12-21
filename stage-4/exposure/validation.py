@@ -1,4 +1,4 @@
-"""Strict request parsing and field validation helpers for Stage 3 (§3, §4, §12)."""
+"""Strict request parsing and field validation helpers for Stage 4 (§3, §4, §12)."""
 
 from __future__ import annotations
 
