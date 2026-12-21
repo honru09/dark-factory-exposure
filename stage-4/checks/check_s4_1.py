@@ -696,6 +696,41 @@ def test_late_scans(env: Env) -> None:
     st, dep29 = env.get("/deployments/d3?as_of=29")
     assert st == 200 and dep29["deployment"]["packages"][0]["version"] == "2.0.0"
 
+    # --- Case 5: Late scan referencing releases published after scan.day resolves full `via` ---
+    env.reset([("d1", "t1", 3, [0, 1, 2, 3, 4, 5, 6])])
+    assert env.advisory(
+        "A1", "libz", [{"introduced": "1.0.0", "fixed": "2.0.0"}], 2, sev=80, eco="wren"
+    )[0] == 201
+    assert env.release("libz", "1.0.0", 3, eco="wren")[0] == 201
+    assert env.release(
+        "mid",
+        "1.0.0",
+        8,
+        eco="wren",
+        requires=[{"package": "libz", "range": {"introduced": "1.0.0", "fixed": "2.0.0"}}],
+    )[0] == 201
+    assert env.release(
+        "top",
+        "1.0.0",
+        10,
+        eco="wren",
+        requires=[{"package": "mid", "range": {"introduced": "1.0.0", "fixed": "2.0.0"}}],
+    )[0] == 201
+    # Day 10 late scan at day=5 with [top, mid, libz]
+    st, _ = env.scan(
+        "d1",
+        5,
+        [("wren", "top", "1.0.0"), ("wren", "mid", "1.0.0"), ("wren", "libz", "1.0.0")],
+    )
+    assert st == 200
+    for d in (5, 6, 7, 8, 9, 10):
+        exps_d = env.all_exposures(as_of=d)
+        assert len(exps_d) == 1 and exps_d[0]["via"] == ["top"], (
+            f"wrong via at as_of={d}: {exps_d}"
+        )
+    exps_live = env.all_exposures()
+    assert len(exps_live) == 1 and exps_live[0]["via"] == ["top"], f"wrong live via: {exps_live}"
+
     print("  [PASS] test_late_scans")
 
 
@@ -826,8 +861,8 @@ class BruteForceOracle:
         self, running: dict[tuple[str, str], tuple[str, str]], as_of: int
     ) -> dict[tuple[str, str], list[str]]:
         req_map: dict[tuple[str, str, str], list[str]] = {}
-        for rday, _s, eco, pkg, ck, names in self.releases:
-            if rday <= as_of and names:
+        for _rday, _s, eco, pkg, ck, names in self.releases:
+            if names:
                 req_map[(eco, pkg, ck)] = names
         by_eco: dict[str, dict[str, str]] = {}
         for (eco, pkg), (_ver, ck) in running.items():

@@ -32,20 +32,22 @@ def _decode_requires_names(requires_json: str) -> tuple[str, ...]:
     return tuple(item["package"] for item in json.loads(requires_json))
 
 
-def load_requires_map(conn: sqlite3.Connection, as_of: int | None) -> RequiresMap:
-    """Requirements of every release that lists any (only releases with day <= as_of)."""
+def load_requires_map(conn: sqlite3.Connection) -> RequiresMap:
+    """Requirements of every release that lists any.
+
+    Release `requires` is immutable by (ecosystem, package, canon_key), and
+    `compute_via` only inspects packages present in `running`, so late scans
+    referencing later-dated releases resolve their full `via` graph on earlier
+    `as_of` days.
+    """
     sql = (
         "SELECT ecosystem, package, canon_key, requires_json FROM releases "
         "WHERE requires_json != '[]'"
     )
-    params: tuple[Any, ...] = ()
-    if as_of is not None:
-        sql += " AND day <= ?"
-        params = (as_of,)
     cur = conn.cursor()
     cur.row_factory = None
     result: RequiresMap = {}
-    for eco, pkg, ck, req_json in cur.execute(sql, params):
+    for eco, pkg, ck, req_json in cur.execute(sql):
         names = _decode_requires_names(req_json)
         if names:
             result[(eco, pkg, ck)] = names
@@ -143,7 +145,7 @@ def via_for_deployments(
     """Running packages and `via` per deployment, as of the end of `as_of` (or now)."""
     if not deployment_ids:
         return {}, {}
-    requires_map = load_requires_map(conn, as_of)
+    requires_map = load_requires_map(conn)
     if as_of is None:
         running_by_dep = live_running_batch(conn, deployment_ids)
     else:
