@@ -964,6 +964,149 @@ def test_live_stage2_and_stage1_to_stage4_upgrades() -> tuple[dict[str, Any], di
             stop_server(proc4)
 
 
+def test_prehistory_opened_day_late_scan_regression() -> None:
+    """Regression for pre-history seq=0 opened_day (< last_scan_day) across late scans & known reads:
+    1) Live stage-2/ -> stage-4/ (opened_day=2, last_scan_day=8, H=12; late scan day 12 close & reopen)
+    2) Live 2-hop stage-2/ -> stage-3/ -> stage-4/ (opened_day=4, last_scan_day=8, H2=10, H3=12;
+       late scan day 12 1.0.0->1.5.0 still vulnerable, then 2.0.0 close) + v4 round-trip.
+    """
+    with (
+        tempfile.TemporaryDirectory(prefix="s43-reg-s2-") as d2,
+        tempfile.TemporaryDirectory(prefix="s43-reg-s3-") as d3,
+        tempfile.TemporaryDirectory(prefix="s43-reg-s4a-") as d4a,
+        tempfile.TemporaryDirectory(prefix="s43-reg-s4b-") as d4b,
+    ):
+        p2, p3, p4a, p4b = (
+            find_free_port(),
+            find_free_port(),
+            find_free_port(),
+            find_free_port(),
+        )
+        proc2 = start_server(STAGE2_DIR, p2, d2)
+        proc3 = start_server(STAGE3_DIR, p3, d3)
+        proc4a = start_server(STAGE4_DIR, p4a, d4a)
+        proc4b = start_server(STAGE4_DIR, p4b, d4b)
+        try:
+            c2, c3, c4a, c4b = Client(p2), Client(p3), Client(p4a), Client(p4b)
+            try:
+                reset_body = {
+                    "teams": [{"team_id": "t1", "token": "t-1"}],
+                    "deployments": [
+                        {"deployment_id": "d1", "team_id": "t1", "criticality": 5, "windows": [0, 1, 2, 3, 4, 5, 6]},
+                    ],
+                    "feed_token": "f-1",
+                    "scanner_token": "s-1",
+                    "ops_token": "o-1",
+                }
+
+                # --- Part 1: Live stage-2/ -> stage-4/ ---
+                assert c2.request("POST", "/_test/reset", reset_body)[0] == 204
+                assert c2.request("POST", "/releases", {"ecosystem": "wren", "package": "libz", "version": "1.0.0", "day": 1}, token="f-1", idem_key="r1")[0] == 201
+                assert c2.request("POST", "/releases", {"ecosystem": "wren", "package": "libz", "version": "2.0.0", "day": 1}, token="f-1", idem_key="r2")[0] == 201
+                assert c2.request("POST", "/releases", {"ecosystem": "wren", "package": "other", "version": "1.0.0", "day": 1}, token="f-1", idem_key="r3")[0] == 201
+                assert c2.request("POST", "/advisories", {"advisory_id": "A1", "ecosystem": "wren", "package": "libz", "ranges": [rng(None, "2.0.0")], "severity": 95, "likelihood": 500, "day": 2}, token="f-1", idem_key="a1")[0] == 201
+                # Scan day 2 opens A1 (opened_day=2, fix_by=9); rescan day 8 keeps libz 1.0.0 (last_scan_day=8)
+                assert c2.request("POST", "/deployments/d1/scans", {"day": 2, "packages": [{"ecosystem": "wren", "package": "libz", "version": "1.0.0"}]}, token="s-1", idem_key="sc2")[0] == 200
+                assert c2.request("POST", "/deployments/d1/scans", {"day": 8, "packages": [{"ecosystem": "wren", "package": "libz", "version": "1.0.0"}, {"ecosystem": "wren", "package": "other", "version": "1.0.0"}]}, token="s-1", idem_key="sc8")[0] == 200
+                assert c2.request("POST", "/plans", {"day": 12, "slots": 0}, token="o-1", idem_key="pl12")[0] == 201
+
+                st, v2_bytes = c2.request_raw("GET", "/_test/export")
+                assert st == 200
+                assert c4a.request("POST", "/_test/import", raw_body=v2_bytes)[0] == 204
+
+                # Pre-late-scan baseline at (as_of=12, known=12): overdue=1, risk=5*95*5=2375
+                s_pre = c4a.request("GET", "/summary?as_of=12&known=12", token="o-1")[1]
+                assert s_pre == {"day": 12, "open_exposures": 1, "overdue": 1, "exploited_open": 0, "risk": 2375}, s_pre
+                e_pre = c4a.request("GET", "/exposures?as_of=12&known=12", token="o-1")[1]["exposures"]
+                assert len(e_pre) == 1 and e_pre[0]["opened_day"] == 2 and e_pre[0]["fix_by"] == 9 and e_pre[0]["overdue"] is True
+
+                # Advance to day 15, then send late scan on day 12 closing libz -> 2.0.0
+                assert c4a.request("POST", "/plans", {"day": 15, "slots": 0}, token="o-1", idem_key="pl15")[0] == 201
+                assert c4a.request("POST", "/deployments/d1/scans", {"day": 12, "packages": [{"ecosystem": "wren", "package": "libz", "version": "2.0.0"}, {"ecosystem": "wren", "package": "other", "version": "1.0.0"}]}, token="s-1", idem_key="ls12-close")[0] == 200
+
+                # (as_of=12, known=12) MUST STILL match pre-late-scan (opened_day=2, overdue=1, risk=2375)!
+                s_k12 = c4a.request("GET", "/summary?as_of=12&known=12", token="o-1")[1]
+                assert s_k12 == s_pre, f"v2->v4 known=12 drifted: {s_k12} != {s_pre}"
+                e_k12 = c4a.request("GET", "/exposures?as_of=12&known=12", token="o-1")[1]["exposures"]
+                assert len(e_k12) == 1 and e_k12[0]["opened_day"] == 2 and e_k12[0]["fix_by"] == 9 and e_k12[0]["overdue"] is True
+                # (as_of=12, known=15) sees the late scan closure
+                assert c4a.request("GET", "/summary?as_of=12&known=15", token="o-1")[1]["open_exposures"] == 0
+
+                # Second late scan on day 12 reopening libz -> 1.0.0: live opened_day=12, known=12 STILL opened_day=2!
+                assert c4a.request("POST", "/deployments/d1/scans", {"day": 12, "packages": [{"ecosystem": "wren", "package": "libz", "version": "1.0.0"}, {"ecosystem": "wren", "package": "other", "version": "1.0.0"}]}, token="s-1", idem_key="ls12-reopen")[0] == 200
+                e_live = c4a.request("GET", "/exposures", token="o-1")[1]["exposures"]
+                assert len(e_live) == 1 and e_live[0]["opened_day"] == 12 and e_live[0]["fix_by"] == 19
+                e_k12_2 = c4a.request("GET", "/exposures?as_of=12&known=12", token="o-1")[1]["exposures"]
+                assert len(e_k12_2) == 1 and e_k12_2[0]["opened_day"] == 2 and e_k12_2[0]["fix_by"] == 9
+                assert c4a.request("GET", "/summary?as_of=12&known=12", token="o-1")[1] == s_pre
+
+                # --- Part 2: Live 2-hop stage-2/ -> stage-3/ -> stage-4/ ---
+                assert c2.request("POST", "/_test/reset", reset_body)[0] == 204
+                assert c2.request("POST", "/releases", {"ecosystem": "wren", "package": "libz", "version": "1.0.0", "day": 1}, token="f-1", idem_key="h2-r1")[0] == 201
+                assert c2.request("POST", "/releases", {"ecosystem": "wren", "package": "libz", "version": "2.0.0", "day": 1}, token="f-1", idem_key="h2-r2")[0] == 201
+                assert c2.request("POST", "/releases", {"ecosystem": "wren", "package": "other", "version": "1.0.0", "day": 1}, token="f-1", idem_key="h2-r3")[0] == 201
+                assert c2.request("POST", "/advisories", {"advisory_id": "A1", "ecosystem": "wren", "package": "libz", "ranges": [rng(None, "2.0.0")], "severity": 95, "likelihood": 500, "day": 4}, token="f-1", idem_key="h2-a1")[0] == 201
+                # Scan day 4 opens A1 (opened_day=4, fix_by=11); rescan day 8 keeps libz 1.0.0 (last_scan_day=8)
+                assert c2.request("POST", "/deployments/d1/scans", {"day": 4, "packages": [{"ecosystem": "wren", "package": "libz", "version": "1.0.0"}]}, token="s-1", idem_key="h2-sc4")[0] == 200
+                assert c2.request("POST", "/deployments/d1/scans", {"day": 8, "packages": [{"ecosystem": "wren", "package": "libz", "version": "1.0.0"}, {"ecosystem": "wren", "package": "other", "version": "1.0.0"}]}, token="s-1", idem_key="h2-sc8")[0] == 200
+                assert c2.request("POST", "/plans", {"day": 10, "slots": 0}, token="o-1", idem_key="h2-pl10")[0] == 201
+                st, v2_hop = c2.request_raw("GET", "/_test/export")
+                assert st == 200
+
+                # Import live v2 into real stage-3/ (min_as_of_day=10), continue to H=12, export live v3!
+                assert c3.request("POST", "/_test/import", raw_body=v2_hop)[0] == 204
+                assert c3.request("POST", "/releases", {"ecosystem": "wren", "package": "libz", "version": "1.5.0", "day": 11}, token="f-1", idem_key="h3-r15")[0] == 201
+                assert c3.request("POST", "/plans", {"day": 12, "slots": 0}, token="o-1", idem_key="h3-pl12")[0] == 201
+                st, v3_hop = c3.request_raw("GET", "/_test/export")
+                assert st == 200
+                v3_hop_obj = json.loads(v3_hop)
+                assert v3_hop_obj["state"]["min_as_of_day"] == 10 and v3_hop_obj["state"]["highest_accepted_day"] == 12
+
+                # Import live v3 into stage-4/ A!
+                assert c4a.request("POST", "/_test/import", raw_body=v3_hop)[0] == 204
+                v4_meta = c4a.request("GET", "/_test/export")[1]["state"]
+                assert v4_meta["min_as_of_day"] == 10 and v4_meta["min_known_day"] == 12 and v4_meta["min_scan_day"] == 12
+
+                # Advance to day 15, then late scan on day 12 switching libz 1.0.0 -> 1.5.0 (STILL vulnerable!)
+                assert c4a.request("POST", "/plans", {"day": 15, "slots": 0}, token="o-1", idem_key="h4-pl15")[0] == 201
+                assert c4a.request("POST", "/deployments/d1/scans", {"day": 12, "packages": [{"ecosystem": "wren", "package": "libz", "version": "1.5.0"}, {"ecosystem": "wren", "package": "other", "version": "1.0.0"}]}, token="s-1", idem_key="h4-ls12-15")[0] == 200
+
+                # Live AND (12,12) AND (12,15) AND (10,12) MUST ALL keep opened_day=4, fix_by=11!
+                e_h4_live = c4a.request("GET", "/exposures", token="o-1")[1]["exposures"]
+                assert len(e_h4_live) == 1 and e_h4_live[0]["version"] == "1.5.0" and e_h4_live[0]["opened_day"] == 4 and e_h4_live[0]["fix_by"] == 11, e_h4_live
+                e_h4_12_12 = c4a.request("GET", "/exposures?as_of=12&known=12", token="o-1")[1]["exposures"]
+                assert len(e_h4_12_12) == 1 and e_h4_12_12[0]["version"] == "1.0.0" and e_h4_12_12[0]["opened_day"] == 4 and e_h4_12_12[0]["fix_by"] == 11, e_h4_12_12
+                e_h4_12_15 = c4a.request("GET", "/exposures?as_of=12&known=15", token="o-1")[1]["exposures"]
+                assert len(e_h4_12_15) == 1 and e_h4_12_15[0]["version"] == "1.5.0" and e_h4_12_15[0]["opened_day"] == 4 and e_h4_12_15[0]["fix_by"] == 11, e_h4_12_15
+                e_h4_10_12 = c4a.request("GET", "/exposures?as_of=10&known=12", token="o-1")[1]["exposures"]
+                assert len(e_h4_10_12) == 1 and e_h4_10_12[0]["opened_day"] == 4 and e_h4_10_12[0]["fix_by"] == 11, e_h4_10_12
+                assert c4a.request("GET", "/summary?as_of=12&known=12", token="o-1")[1] == {"day": 12, "open_exposures": 1, "overdue": 1, "exploited_open": 0, "risk": 2375}
+                assert c4a.request("GET", "/summary?as_of=12&known=15", token="o-1")[1] == {"day": 12, "open_exposures": 1, "overdue": 1, "exploited_open": 0, "risk": 2375}
+
+                # Now close A1 via late scan on day 12 (libz -> 2.0.0); known=12 STILL keeps opened_day=4, risk=2375!
+                assert c4a.request("POST", "/deployments/d1/scans", {"day": 12, "packages": [{"ecosystem": "wren", "package": "libz", "version": "2.0.0"}, {"ecosystem": "wren", "package": "other", "version": "1.0.0"}]}, token="s-1", idem_key="h4-ls12-20")[0] == 200
+                assert c4a.request("GET", "/summary?as_of=12&known=12", token="o-1")[1] == {"day": 12, "open_exposures": 1, "overdue": 1, "exploited_open": 0, "risk": 2375}
+                assert c4a.request("GET", "/summary?as_of=12&known=15", token="o-1")[1]["open_exposures"] == 0
+
+                # Export v4 -> import into fresh stage-4/ B -> byte-identical & identical bitemporal reads!
+                st_ex, b_hop_v4 = c4a.request_raw("GET", "/_test/export")
+                assert st_ex == 200
+                assert c4b.request("POST", "/_test/import", raw_body=b_hop_v4)[0] == 204
+                assert c4b.request_raw("GET", "/_test/export")[1] == b_hop_v4
+                assert c4b.request("GET", "/summary?as_of=12&known=12", token="o-1")[1] == {"day": 12, "open_exposures": 1, "overdue": 1, "exploited_open": 0, "risk": 2375}
+                assert c4b.request("GET", "/summary?as_of=12&known=15", token="o-1")[1]["open_exposures"] == 0
+            finally:
+                c2.close()
+                c3.close()
+                c4a.close()
+                c4b.close()
+        finally:
+            stop_server(proc2)
+            stop_server(proc3)
+            stop_server(proc4a)
+            stop_server(proc4b)
+
+
 # --------------------------------------------------------------------------- D: Exhaustive adversarial negative matrix + atomic rollback
 
 
@@ -1344,7 +1487,9 @@ def main() -> None:
     doc_v3 = test_live_stage3_to_stage4_upgrade()
     print("  [PASS] B: Live stage-3/ -> stage-4/ upgrade, 2-hop floors, verbatim replays & continuation", flush=True)
     doc_v2, doc_v1 = test_live_stage2_and_stage1_to_stage4_upgrades()
-    print("  [PASS] C: Live stage-2/ & stage-1/ -> stage-4/ upgrades & floor enforcement", flush=True)
+    print("  [PASS] C1: Live stage-2/ & stage-1/ -> stage-4/ upgrades & floor enforcement", flush=True)
+    test_prehistory_opened_day_late_scan_regression()
+    print("  [PASS] C2: Pre-history opened_day preserved across late scans & known on v2->v4 and live 2-hop v2->v3->v4", flush=True)
     n_neg = test_negative_import_matrix_and_rollback(doc_v4, empty_v4, doc_v3, doc_v2, doc_v1)
     print(f"  [PASS] D: {n_neg}-case negative/corrupt import matrix across v4/v3/v2/v1 + atomic rollback", flush=True)
     m = test_max_scale_stage4_transfer()
