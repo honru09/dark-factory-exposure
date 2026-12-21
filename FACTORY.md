@@ -74,7 +74,11 @@ or the local daemon died (no steering, no debugging hints, no code).
 ## Models, time and spend
 Seats ran Google Antigravity (ACP) throughout. Because Antigravity is not
 Claude Code or Codex, seat usage does not appear in `usage.json`; it is
-reported here instead, per the participant guide.
+reported here instead, per the participant guide. `usage.json` was still
+generated with `python -m harness usage` on 2026-12-21 (harness check
+passed: gates 1, 2 and the mandate part of gate 4) and records 0 Claude
+Code/Codex sessions and no models, which is the expected result for
+Antigravity seats.
 
 - Main model: `gemini-4-neon-high` (Stages 1-2 and the Stage 3 resume).
 - Brief quota-driven switches during Stage 3: `claude-sonnet-5-5`,

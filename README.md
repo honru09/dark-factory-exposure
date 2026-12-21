@@ -10,8 +10,9 @@ serves from a clean container with no outbound network.
 - `FACTORY.md` — the factory: seats, design choices, costs, failure handling
 - `mandates/` — generic seat mandates (no task detail), one per seat
 - `room.json` — the submitted room, downloaded unchanged from Band
-- `usage.json` — token usage per model (Antigravity seats are reported in
-  `FACTORY.md`, as they do not appear in harness usage)
+- `usage.json` — harness-generated token usage (0 Claude Code/Codex
+  sessions: the Antigravity seats are reported in `FACTORY.md`, as they do
+  not appear in harness usage)
 - `stage-1/` … `stage-4/` — one complete service per completed stage;
   each stage carries the previous one forward and widens it
 - `PROGRESS.md` — operator run log (dispatches, quota pauses, ledgers)
