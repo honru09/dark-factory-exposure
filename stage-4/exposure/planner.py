@@ -117,6 +117,30 @@ def _pv_in_bounds(
     return (intro is None or pv >= intro) and (fixed is None or pv < fixed)
 
 
+def _unaccepted_time_factor(
+    day: int, gap: int, fix_by: int, acc_until: int | None
+) -> tuple[int, int]:
+    """Return (multi_day_factor, today_mult) over [day, day + gap - 1] honoring acceptance."""
+    end_day = day + gap - 1
+    if acc_until is not None:
+        if acc_until >= end_day:
+            return 0, 0
+        unacc_start = acc_until + 1
+        unacc_days = end_day - acc_until
+        ov_start = unacc_start if unacc_start > fix_by + 1 else (fix_by + 1)
+        ov_days = (end_day - ov_start + 1) if end_day >= ov_start else 0
+        return unacc_days + 4 * ov_days, 0
+    ov = end_day - fix_by
+    if ov <= 0:
+        tf = gap
+    elif ov >= gap:
+        tf = 5 * gap
+    else:
+        tf = gap + 4 * ov
+    td_m = 5 if day > fix_by else 1
+    return tf, td_m
+
+
 def _ratio_better(
     score1: int,
     today1: int,
@@ -262,10 +286,18 @@ class _GlobalTables:
         self.out_reqs_by_ep_target = out_reqs_by_ep_target
         self.global_in_compat = global_in_compat
         self.stay_ok_cache: dict[tuple[str, str, str, str], int] = {}
-        self.opened_pen_cache: dict[tuple[str, str, int, int], tuple[int, int]] = {}
+        self.opened_pen_cache: dict[
+            tuple[str, str, int, int, tuple[tuple[int, int], ...]], tuple[int, int]
+        ] = {}
         self.unscaled_score_cache: dict[
-            tuple[str, str, int, tuple[tuple[int, int, int], ...]],
-            tuple[int, int, dict[int, tuple[int, int, bool, bool, int]]],
+            tuple[
+                str,
+                str,
+                int,
+                tuple[tuple[int, int, int, bool], ...],
+                tuple[tuple[int, int], ...],
+            ],
+            tuple[int, int, int, dict[int, tuple[int, int, bool, bool, int]]],
         ] = {}
 
     def stay_ok_mask(
@@ -293,30 +325,32 @@ class _GlobalTables:
         return ok_mask
 
     def opened_penalty(
-        self, eco: str, pkg: str, gap: int, opened_m: int
+        self,
+        eco: str,
+        pkg: str,
+        gap: int,
+        opened_m: int,
+        opened_acc_sig: tuple[tuple[int, int], ...] = (),
     ) -> tuple[int, int]:
         """Return unscaled (score_pen, today_pen) for newly-opened advisories in opened_m."""
-        key = (eco, pkg, gap, opened_m)
+        key = (eco, pkg, gap, opened_m, opened_acc_sig)
         hit = self.opened_pen_cache.get(key)
         if hit is not None:
             return hit
         adv_list = self.advs_by_ep[(eco, pkg)]
-        end_day = self.day + gap - 1
+        acc_lookup = dict(opened_acc_sig) if opened_acc_sig else None
+        day = self.day
         sc_p = 0
         td_p = 0
         m = opened_m
         while m:
             lsb = m & -m
-            adv = adv_list[lsb.bit_length() - 1]
-            ov = end_day - adv.new_fix_by
-            if ov <= 0:
-                tf = gap
-            elif ov >= gap:
-                tf = 5 * gap
-            else:
-                tf = gap + 4 * ov
+            bidx = lsb.bit_length() - 1
+            adv = adv_list[bidx]
+            acc_u = acc_lookup.get(bidx) if acc_lookup is not None else None
+            tf, td_m = _unaccepted_time_factor(day, gap, adv.new_fix_by, acc_u)
             sc_p += adv.sev_exp_scale * tf
-            td_p += adv.sev_today_mult
+            td_p += adv.sev_today_mult * td_m
             m ^= lsb
         hit = (sc_p, td_p)
         self.opened_pen_cache[key] = hit
@@ -327,34 +361,47 @@ class _GlobalTables:
         eco: str,
         pkg: str,
         gap: int,
-        exp_list: list[tuple[str, int]] | None,
-    ) -> tuple[int, int, dict[int, tuple[int, int, bool, bool, int]]]:
-        """Cached unscaled (crit=1) score table shared across deployments with identical open exposures."""
+        exp_list: list[tuple[str, int, int | None]] | None,
+        dep_acc_map: dict[str, int] | None = None,
+    ) -> tuple[int, int, int, dict[int, tuple[int, int, bool, bool, int]]]:
+        """Cached unscaled (crit=1) score table honoring Stage-4 acceptances and Rule 4."""
         ep = (eco, pkg)
         adv_bit_map = self.adv_bit_by_ep.get(ep, {})
         day = self.day
-        end_day = day + gap - 1
 
         if exp_list:
-            sig_items: list[tuple[int, int, int]] = []
-            for adv_id, fix_by in exp_list:
+            sig_items: list[tuple[int, int, int, bool]] = []
+            open_bidx: set[int] = set()
+            for adv_id, fix_by, acc_until in exp_list:
                 bidx = adv_bit_map[adv_id]
-                ov = end_day - fix_by
-                if ov <= 0:
-                    tf = gap
-                elif ov >= gap:
-                    tf = 5 * gap
-                else:
-                    tf = gap + 4 * ov
-                td_m = 5 if day > fix_by else 1
-                sig_items.append((bidx, tf, td_m))
+                open_bidx.add(bidx)
+                tf, td_m = _unaccepted_time_factor(day, gap, fix_by, acc_until)
+                sig_items.append((bidx, tf, td_m, acc_until is None))
             if len(sig_items) > 1:
                 sig_items.sort()
             open_sig = tuple(sig_items)
         else:
+            open_bidx = set()
             open_sig = ()
 
-        ckey = (eco, pkg, gap, open_sig)
+        if dep_acc_map and adv_bit_map:
+            end_day = day + gap - 1
+            acc_items: list[tuple[int, int]] = []
+            # Iterate adv_bit_map (few advisories per pkg) instead of dep_acc_map (whole dep),
+            # and keep only non-open advisories (opened_acc_sig is only used for opened_m).
+            for aid, bidx in adv_bit_map.items():
+                if bidx in open_bidx:
+                    continue
+                until_d = dep_acc_map.get(aid)
+                if until_d is not None:
+                    acc_items.append((bidx, end_day if until_d >= end_day else until_d))
+            if len(acc_items) > 1:
+                acc_items.sort()
+            opened_acc_sig = tuple(acc_items)
+        else:
+            opened_acc_sig = ()
+
+        ckey = (eco, pkg, gap, open_sig, opened_acc_sig)
         hit = self.unscaled_score_cache.get(ckey)
         if hit is not None:
             return hit
@@ -363,12 +410,15 @@ class _GlobalTables:
         groups = self.mask_groups_by_ep.get(ep, ())
 
         o_mask = 0
+        profit_o_mask = 0
+        r4_o_mask = 0
         tot_open_multi = 0
         tot_open_today = 0
         open_multi: dict[int, int] = {}
         open_today: dict[int, int] = {}
-        for bidx, tf, td_m in open_sig:
-            o_mask |= 1 << bidx
+        for bidx, tf, td_m, in_r4 in open_sig:
+            bit = 1 << bidx
+            o_mask |= bit
             adv = adv_list[bidx]
             om = adv.sev_exp_scale * tf
             ot = adv.sev_today_mult * td_m
@@ -376,16 +426,30 @@ class _GlobalTables:
             open_today[bidx] = ot
             tot_open_multi += om
             tot_open_today += ot
+            if in_r4:
+                r4_o_mask |= bit
+                profit_o_mask |= bit
+            elif om > 0:
+                profit_o_mask |= bit
 
         sc_map: dict[int, tuple[int, int, bool, bool, int]] = {}
         c_mask = 0
+        r4_c_mask = 0
         for t_mask, gmask in groups:
             if t_mask == 0:
-                if o_mask != 0:
+                closes_profit = profit_o_mask != 0
+                closes_r4 = r4_o_mask != 0
+                if closes_profit:
                     c_mask |= gmask
-                    sc_map[0] = (tot_open_multi, tot_open_today, True, False, 0)
-                else:
-                    sc_map[0] = (0, 0, False, False, 0)
+                if closes_r4:
+                    r4_c_mask |= gmask
+                sc_map[0] = (
+                    tot_open_multi if o_mask != 0 else 0,
+                    tot_open_today if o_mask != 0 else 0,
+                    closes_profit,
+                    False,
+                    0,
+                )
                 continue
             closed_m = o_mask & ~t_mask
             opened_m = t_mask & ~o_mask
@@ -403,15 +467,19 @@ class _GlobalTables:
                     td += open_today[bidx]
                     m ^= lsb
             if opened_m:
-                sc_p, td_p = self.opened_penalty(eco, pkg, gap, opened_m)
+                sc_p, td_p = self.opened_penalty(
+                    eco, pkg, gap, opened_m, opened_acc_sig
+                )
                 sc -= sc_p
                 td -= td_p
-            closes = closed_m != 0
-            if closes:
+            closes_profit = (profit_o_mask & ~t_mask) != 0
+            if closes_profit:
                 c_mask |= gmask
-            sc_map[t_mask] = (sc, td, closes, opened_m != 0, t_mask.bit_count())
+            if (r4_o_mask & ~t_mask) != 0:
+                r4_c_mask |= gmask
+            sc_map[t_mask] = (sc, td, closes_profit, opened_m != 0, t_mask.bit_count())
 
-        res = (o_mask, c_mask, sc_map)
+        res = (o_mask, c_mask, r4_c_mask, sc_map)
         self.unscaled_score_cache[ckey] = res
         return res
 
@@ -439,10 +507,13 @@ class _CompState:
         "adj",
         "open_mask",
         "open_exposures_local",
+        "dep_acc_map",
         "closes_any_mask",
+        "r4_closes_mask",
         "base_score_by_mask",
         "committed",
         "remaining_open_pkgs",
+        "r4_open_pkgs",
         "cached_bundles",
         "had_failed_bundle",
         "epoch",
@@ -462,7 +533,8 @@ class _CompState:
         cur_pvs: list[ParsedVersion],
         cur_canons: list[str],
         base_dom: list[int],
-        open_exposures: dict[str, list[tuple[str, int]]],
+        open_exposures: dict[str, list[tuple[str, int, int | None]]],
+        dep_acc_map: dict[str, int] | None = None,
         stay_allows_in: Any = None,
         stay_ok_out: Any = None,
         stay_ok_map: Any = None,
@@ -483,6 +555,7 @@ class _CompState:
         has_deps = n_pkgs > 1
         self.has_deps = has_deps
         self.base_dom = base_dom
+        self.dep_acc_map = dep_acc_map
 
         if has_deps:
             assert stay_allows_in is not None
@@ -497,25 +570,34 @@ class _CompState:
             self.adj = ((),)
 
         self.open_mask = [0] * n_pkgs
-        self.open_exposures_local: list[list[tuple[str, int]] | None] = [None] * n_pkgs
+        self.open_exposures_local: list[list[tuple[str, int, int | None]] | None] = [
+            None
+        ] * n_pkgs
         self.closes_any_mask = [0] * n_pkgs
+        self.r4_closes_mask = [0] * n_pkgs
         self.base_score_by_mask: list[
             dict[int, tuple[int, int, bool, bool, int]] | None
         ] = [None] * n_pkgs
         self.committed: dict[int, int] = {}
         self.remaining_open_pkgs: set[int] = set()
+        self.r4_open_pkgs: set[int] = set()
 
         for i, pkg in enumerate(pkgs):
             exp_list = open_exposures.get(pkg)
             if not exp_list or not base_dom[i]:
                 continue
             self.open_exposures_local[i] = exp_list
-            o_m, c_m, sc_map = gt.get_unscaled_scores(eco, pkg, gap, exp_list)
+            o_m, c_m, r4_m, sc_map = gt.get_unscaled_scores(
+                eco, pkg, gap, exp_list, dep_acc_map
+            )
             self.open_mask[i] = o_m
             self.closes_any_mask[i] = c_m
+            self.r4_closes_mask[i] = r4_m
             self.base_score_by_mask[i] = sc_map
             if c_m & base_dom[i]:
                 self.remaining_open_pkgs.add(i)
+            if r4_m & base_dom[i]:
+                self.r4_open_pkgs.add(i)
 
         self.sv_mask = [self.compute_sv_mask(i) for i in range(n_pkgs)]
         self.cached_bundles: list[_BundleSol] = []
@@ -526,11 +608,16 @@ class _CompState:
     def _ensure_base_scores(self, i: int) -> dict[int, tuple[int, int, bool, bool, int]]:
         sc_map = self.base_score_by_mask[i]
         if sc_map is None:
-            o_m, c_m, sc_map = self.gt.get_unscaled_scores(
-                self.eco, self.pkgs[i], self.gap, self.open_exposures_local[i]
+            o_m, c_m, r4_m, sc_map = self.gt.get_unscaled_scores(
+                self.eco,
+                self.pkgs[i],
+                self.gap,
+                self.open_exposures_local[i],
+                self.dep_acc_map,
             )
             self.open_mask[i] = o_m
             self.closes_any_mask[i] = c_m
+            self.r4_closes_mask[i] = r4_m
             self.base_score_by_mask[i] = sc_map
         return sc_map
 
@@ -573,6 +660,7 @@ class _CompState:
             assert i not in self.committed
             self.committed[i] = gi
             self.remaining_open_pkgs.discard(i)
+            self.r4_open_pkgs.discard(i)
             self.base_dom[i] = 1 << gi
             self.sv_mask[i] = 0
 
@@ -618,6 +706,9 @@ class _CompState:
                         self.remaining_open_pkgs.discard(v)
                     if new_sv != old_sv:
                         changed_sv.append((v, old_sv, new_sv))
+                if v in self.r4_open_pkgs:
+                    if not (self.base_dom[v] & self.r4_closes_mask[v]):
+                        self.r4_open_pkgs.discard(v)
 
         self.epoch += 1
         self.r4_dead_budget = -1
@@ -1101,12 +1192,12 @@ class _CompState:
         max_extra: int,
         active_shared_slots: set[tuple[str, str, int]],
     ) -> _BundleSol | None:
-        """Exact Rule-4 witness search on this component.
+        """Exact Rule-4 witness search on this component (ignoring exposures accepted on plan.day).
 
-        Returns a Rule-3-valid upgrade set S closing >=1 open exposure with
+        Returns a Rule-3-valid upgrade set S closing >=1 unaccepted-today open exposure with
         `min_extra <= extra_slots(S) <= max_extra`, or None ONLY when provably none exists.
         """
-        if not self.remaining_open_pkgs or max_extra < min_extra:
+        if not self.r4_open_pkgs or max_extra < min_extra:
             return None
 
         active_masks = self._active_masks(active_shared_slots)
@@ -1130,11 +1221,11 @@ class _CompState:
             )
 
         non_standalone: list[tuple[int, int, int, int, int]] = []
-        for i in sorted(self.remaining_open_pkgs):
-            close_dom = self.base_dom[i] & self.closes_any_mask[i]
+        for i in sorted(self.r4_open_pkgs):
+            close_dom = self.base_dom[i] & self.r4_closes_mask[i]
             if not close_dom:
                 continue
-            sv_close = self.sv_mask[i] & self.closes_any_mask[i]
+            sv_close = self.sv_mask[i] & self.r4_closes_mask[i]
             am_i = active_masks[i]
 
             m_sv = sv_close
@@ -1240,27 +1331,46 @@ def compute_plan(
         if not eligible_deps:
             return []
 
+        acc_by_dep: dict[str, dict[str, int]] = {}
+        for dep_id, adv_id, max_until in conn.execute(
+            "SELECT deployment_id, advisory_id, MAX(until_day) FROM acceptances "
+            "WHERE from_day <= ? AND until_day >= ? GROUP BY deployment_id, advisory_id",
+            (day, day),
+        ).fetchall():
+            if dep_id in eligible_deps:
+                acc_by_dep.setdefault(dep_id, {})[adv_id] = int(max_until)
+
         exp_rows = conn.execute(
             "SELECT e.deployment_id, e.advisory_id, e.ecosystem, e.package, e.opened_day, a.severity "
             "FROM exposures e JOIN advisories a ON a.advisory_id = e.advisory_id"
         ).fetchall()
-        open_by_de: dict[tuple[str, str], dict[str, list[tuple[str, int]]]] = {}
+        open_by_de: dict[
+            tuple[str, str], dict[str, list[tuple[str, int, int | None]]]
+        ] = {}
+        active_de: set[tuple[str, str]] = set()
         for dep_id, adv_id, eco, pkg, opened_day, adv_sev in exp_rows:
             if dep_id not in eligible_deps:
                 continue
             fix_by = int(opened_day) + sla_days_for_severity(int(adv_sev))
+            dep_acc = acc_by_dep.get(dep_id)
+            acc_until = dep_acc.get(adv_id) if dep_acc is not None else None
             de = (dep_id, eco)
+            _crit, gap = eligible_deps[dep_id]
+            if acc_until is None or acc_until < day + gap - 1:
+                active_de.add(de)
             pkg_map = open_by_de.get(de)
             if pkg_map is None:
-                open_by_de[de] = {pkg: [(adv_id, fix_by)]}
+                open_by_de[de] = {pkg: [(adv_id, fix_by, acc_until)]}
             else:
                 el = pkg_map.get(pkg)
                 if el is None:
-                    pkg_map[pkg] = [(adv_id, fix_by)]
+                    pkg_map[pkg] = [(adv_id, fix_by, acc_until)]
                 else:
-                    el.append((adv_id, fix_by))
-        if not open_by_de:
+                    el.append((adv_id, fix_by, acc_until))
+        if not active_de:
             return []
+        if len(active_de) < len(open_by_de):
+            open_by_de = {de: open_by_de[de] for de in active_de}
 
         raw_running_by_de: dict[tuple[str, str], list[tuple[str, str, str]]] = {
             de: [] for de in open_by_de
@@ -1705,6 +1815,7 @@ def compute_plan(
                     cur_canons=[run_canons[start]],
                     base_dom=[bd],
                     open_exposures=exp_map,
+                    dep_acc_map=acc_by_dep.get(dep_id),
                 )
                 if st.remaining_open_pkgs:
                     states.append(st)
@@ -1767,6 +1878,7 @@ def compute_plan(
                     cur_canons=c_canons,
                     base_dom=c_doms,
                     open_exposures=exp_map,
+                    dep_acc_map=acc_by_dep.get(dep_id),
                     stay_allows_in=c_stay_in,
                     stay_ok_out=c_stay_out,
                     stay_ok_map=c_stay_map,
@@ -2618,19 +2730,20 @@ def compute_plan(
                 continue
             break
 
-    # 11. Phase 2: Exact Rule-4 closure pass (guarantees 0 Rule-4 violations).
+    # 11. Phase 2: Exact Rule-4 closure pass (guarantees 0 Rule-4 violations;
+    #     Rule 4 does not count exposures accepted on plan.day).
     # 11a. Fast standalone witness pass (O(1) bitwise check per state, zero backtracking)
     #      handles negative-net-risk or leftover standalone witnesses in <5 ms!
     if used_slots < slots:
         # Build heap of standalone witnesses: (-net_score, -net_today, extra_cost, rem_count, tie, sid, i, gi)
         r4_sv_heap: list[tuple[int, int, int, int, tuple[str, str, str, int], int, int, int]] = []
         for sid, st in enumerate(states):
-            if not st.remaining_open_pkgs:
+            if not st.r4_open_pkgs:
                 continue
             eco = st.eco
             c = st.crit
-            for i in st.remaining_open_pkgs:
-                sv_close = st.sv_mask[i] & st.closes_any_mask[i]
+            for i in st.r4_open_pkgs:
+                sv_close = st.sv_mask[i] & st.r4_closes_mask[i]
                 if not sv_close:
                     continue
                 pkg = st.pkgs[i]
@@ -2662,10 +2775,10 @@ def compute_plan(
             if cur_cost == 0:
                 continue
             _apply_upgrades([(st, ((i, gi),))])
-            if st.has_deps and st.remaining_open_pkgs:
+            if st.has_deps and st.r4_open_pkgs:
                 c = st.crit
-                for nb in st.remaining_open_pkgs:
-                    sv_close = st.sv_mask[nb] & st.closes_any_mask[nb]
+                for nb in st.r4_open_pkgs:
+                    sv_close = st.sv_mask[nb] & st.r4_closes_mask[nb]
                     if not sv_close:
                         continue
                     nb_pkg = st.pkgs[nb]
@@ -2695,7 +2808,7 @@ def compute_plan(
 
             best_nz: tuple[_CompState, _BundleSol] | None = None
             for sid, st in enumerate(states):
-                if not st.remaining_open_pkgs:
+                if not st.r4_open_pkgs:
                     continue
                 if st.r4_dead_budget >= rem_slots:
                     continue
@@ -2747,7 +2860,7 @@ def compute_plan(
 
             best_z: tuple[_CompState, _BundleSol] | None = None
             for st in states:
-                if st.eco == "plain" or not st.remaining_open_pkgs:
+                if st.eco == "plain" or not st.r4_open_pkgs:
                     continue
                 sol = st.find_rule4_witness(0, 0, active_shared_slots)
                 if sol is None:
