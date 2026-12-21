@@ -18,9 +18,9 @@ serves from a clean container with no outbound network.
 - `STAGES.md` — initial stage sequencing draft
 
 ## Status
-Stage 1 and Stage 2 complete and Checker-passed; Stage 3 resumed
-2026-12-21 after a quota pause, Stage 4 follows its ledger. See
-`PROGRESS.md` for the stage ledgers and commit hashes.
+Stages 1-3 complete and Checker-passed (Stage 3 ledger 2026-12-21
+09:18 JST); Stage 4 dispatched and paused on quota until 12:50 JST.
+See `PROGRESS.md` for the stage ledgers and commit hashes.
 
 ## Video
 To be linked here once uploaded (≤5 minutes, shows the room, a seat

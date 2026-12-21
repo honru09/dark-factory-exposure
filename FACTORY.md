@@ -85,9 +85,10 @@ reported here instead, per the participant guide.
   Stage 1 about 71 minutes (2026-12-17 20:02-21:13 JST, two reworks);
   Stage 2 about 43 minutes (21:16-21:59 JST, zero rework);
   Stage 3 dispatched 22:01 JST, S3.1 passed before the quota pause,
-  resumed 2026-12-21 07:49 JST. Final Stage 3/4 times are recorded in
-  PROGRESS.md; note delivery time as read from the room log includes the
-  quota pause.
+  resumed 2026-12-21 07:49 JST and completed 09:18 JST (S3.2-S3.4 in
+  about 89 minutes of seat time after the resume). Stage 4 was
+  dispatched 09:18 JST and paused on the shared 5-hour quota pool.
+  Note delivery time as read from the room log includes quota pauses.
 
 ## Guardrails
 - No human steering during the run; assumptions are stated in-room.
@@ -98,8 +99,9 @@ reported here instead, per the participant guide.
 ## This run
 - Job: Exposure backend, four stages (engine / persistence / real-time
   scale / production reliability), one `stage-N/` folder per stage.
-- Stages passed: Stage 1 and Stage 2 complete (see PROGRESS.md ledgers);
-  Stage 3 in progress at resume, Stage 4 to follow its ledger.
+- Stages passed: Stages 1-3 complete (see PROGRESS.md ledgers; Stage 3 ledger
+  2026-12-21 09:18 JST, 0 blocking defects); Stage 4 dispatched,
+  paused on the shared Gemini 5-hour quota pool until 12:50 JST.
 - Room export: `room.json` at the repository root, downloaded from the
   Band console after the run (refreshed at the end).
 - Video: link recorded in README.md once uploaded; shows the room, a
