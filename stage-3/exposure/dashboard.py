@@ -83,6 +83,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     min-width: 240px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
+  input[type="text"].as-of-input {
+    min-width: 130px;
+    width: 150px;
+  }
   button {
     background: var(--accent);
     color: #082f49;
@@ -197,6 +201,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <option value="crane">crane</option>
         </select>
       </label>
+      <label>
+        As of day
+        <input type="text" class="as-of-input" data-testid="dashboard-as-of" autocomplete="off" placeholder="Live (day)">
+      </label>
     </form>
 
     <div data-testid="dashboard-error" class="error-box" role="alert" hidden></div>
@@ -232,6 +240,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <th>Exposure</th>
               <th>Package</th>
               <th>Version</th>
+              <th>Via</th>
               <th>Due</th>
               <th>State</th>
             </tr>
@@ -252,6 +261,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   var openBtn = document.querySelector('[data-testid="dashboard-open"]');
   var refreshBtn = document.querySelector('[data-testid="dashboard-refresh"]');
   var ecoSelect = document.querySelector('[data-testid="exposures-ecosystem"]');
+  var asOfInput = document.querySelector('[data-testid="dashboard-as-of"]');
   var errorEl = document.querySelector('[data-testid="dashboard-error"]');
   var fleetEl = document.getElementById("fleet-view");
   var summaryDayEl = document.querySelector('[data-testid="summary-day"]');
@@ -264,6 +274,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   var activeToken = "";
   var isFleetOpen = false;
+  var tokenAccepted = false;
   var requestSeq = 0;
 
   function parseJsonExactInts(text) {
@@ -329,6 +340,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       tdVer.setAttribute("data-testid", "exposure-" + key + "-version");
       tdVer.textContent = exp.version;
 
+      var tdVia = document.createElement("td");
+      tdVia.className = "mono";
+      tdVia.setAttribute("data-testid", "exposure-" + key + "-via");
+      tdVia.textContent =
+        Array.isArray(exp.via) && exp.via.length > 0 ? exp.via.join(", ") : "\u2014";
+
       var tdDue = document.createElement("td");
       tdDue.className = "mono";
       tdDue.setAttribute("data-testid", "exposure-" + key + "-due");
@@ -343,6 +360,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       tr.appendChild(tdId);
       tr.appendChild(tdPkg);
       tr.appendChild(tdVer);
+      tr.appendChild(tdVia);
       tr.appendChild(tdDue);
       tr.appendChild(tdState);
       exposuresEl.appendChild(tr);
@@ -351,24 +369,43 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     emptyNoteEl.hidden = exposures.length !== 0;
     fleetEl.hidden = false;
     isFleetOpen = true;
+    tokenAccepted = true;
+  }
+
+  function extractApiError(text, fallback) {
+    try {
+      var parsed = JSON.parse(text);
+      if (parsed && parsed.error && parsed.error.message) {
+        return String(parsed.error.message);
+      }
+    } catch (_err) {}
+    return fallback;
   }
 
   async function loadFleet(token) {
     var seq = ++requestSeq;
     if (!token) {
+      tokenAccepted = false;
       showError("An ops token is required.");
       return;
     }
 
     var eco = ecoSelect.value || "";
+    var asOfRaw = asOfInput ? String(asOfInput.value || "").trim() : "";
+    var summaryUrl = asOfRaw
+      ? "/summary?as_of=" + encodeURIComponent(asOfRaw)
+      : "/summary";
     var exposuresUrl = eco
       ? "/exposures?limit=50&ecosystem=" + encodeURIComponent(eco)
       : "/exposures?limit=50";
+    if (asOfRaw) {
+      exposuresUrl += "&as_of=" + encodeURIComponent(asOfRaw);
+    }
     var headers = { Authorization: "Bearer " + token };
 
     try {
       var responses = await Promise.all([
-        fetch("/summary", { headers: headers }),
+        fetch(summaryUrl, { headers: headers }),
         fetch(exposuresUrl, { headers: headers })
       ]);
       if (seq !== requestSeq) {
@@ -378,11 +415,23 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       var expResp = responses[1];
 
       if (sumResp.status === 401 || expResp.status === 401) {
+        tokenAccepted = false;
         showError("Authentication failed: invalid or unknown ops token.");
         return;
       }
       if (sumResp.status === 403 || expResp.status === 403) {
+        tokenAccepted = false;
         showError("Access denied: an ops token is required to view the dashboard.");
+        return;
+      }
+      if (sumResp.status === 422 || expResp.status === 422) {
+        tokenAccepted = true;
+        var errResp = sumResp.status === 422 ? sumResp : expResp;
+        var errText = await errResp.text();
+        if (seq !== requestSeq) {
+          return;
+        }
+        showError(extractApiError(errText, "Invalid as_of day."));
         return;
       }
       if (!sumResp.ok || !expResp.ok) {
@@ -436,6 +485,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
     loadFleet(activeToken);
   });
+
+  if (asOfInput) {
+    asOfInput.addEventListener("change", function () {
+      if (!tokenAccepted && !isFleetOpen) {
+        return;
+      }
+      loadFleet(activeToken);
+    });
+  }
 })();
 </script>
 </body>
