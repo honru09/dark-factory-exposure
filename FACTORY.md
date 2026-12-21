@@ -57,6 +57,11 @@ or the local daemon died (no steering, no debugging hints, no code).
 - Stage 1, S1.3: Checker failed an HTTP/1.1 keep-alive bug (unread body
   on error responses); fixed and re-passed. Both reworks are in the room
   log and the commit history.
+- Stage 4, S4.1: Checker failed a wrong `via` on historical reads after a
+  late scan; Builder fixed it with a regression check and re-passed.
+- Stage 4, S4.3: Checker found pre-history `opened_day` being dropped
+  after a version upgrade plus late scan (5x risk drift); Builder
+  preserved it, added two-hop upgrade regression tests, and re-passed.
 - Quota exhaustion: when a model pool ran dry mid-stage, seats were
   switched to another pool (see below) and nudged to resume from the
   uncommitted working tree, which was preserved, never discarded.
@@ -87,8 +92,12 @@ reported here instead, per the participant guide.
   Stage 3 dispatched 22:01 JST, S3.1 passed before the quota pause,
   resumed 2026-12-21 07:49 JST and completed 09:18 JST (S3.2-S3.4 in
   about 89 minutes of seat time after the resume). Stage 4 was
-  dispatched 09:18 JST and paused on the shared 5-hour quota pool.
-  Note delivery time as read from the room log includes quota pauses.
+  dispatched 2026-12-21 09:18 JST, built through S4.4 by 14:13 JST
+  across two 5-hour quota pauses (09:25-12:50 and 14:14-17:51 JST),
+  and Checker-passed at 18:15 JST. Seat-active time for Stage 4 was
+  roughly 2 hours 40 minutes excluding quota pauses and one egress
+  outage. Note delivery time as read from the room log includes
+  quota pauses.
 
 ## Guardrails
 - No human steering during the run; assumptions are stated in-room.
@@ -99,9 +108,13 @@ reported here instead, per the participant guide.
 ## This run
 - Job: Exposure backend, four stages (engine / persistence / real-time
   scale / production reliability), one `stage-N/` folder per stage.
-- Stages passed: Stages 1-3 complete (see PROGRESS.md ledgers; Stage 3 ledger
-  2026-12-21 09:18 JST, 0 blocking defects); Stage 4 dispatched,
-  paused on the shared Gemini 5-hour quota pool until 12:50 JST.
+- Stages passed: all four stages complete and Checker-passed
+  (Stage 3 ledger 2026-12-21 09:18 JST; Stage 4 S4.1 `671ae05`,
+  S4.2 `dc4e9b9`, S4.3 `a95213b`, S4.4 `08918eb`, final verdict
+  2026-12-21 18:15 JST, 0 blocking defects). Docker/Chromium were not
+  available on the operator VM, so Dockerfiles were structurally
+  verified plus clean container-layout boots; a real `docker build`
+  was not run locally.
 - Room export: `room.json` at the repository root, downloaded from the
   Band console after the run (refreshed at the end).
 - Video: link recorded in README.md once uploaded; shows the room, a
