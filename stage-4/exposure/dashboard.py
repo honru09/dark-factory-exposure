@@ -205,6 +205,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         As of day
         <input type="text" class="as-of-input" data-testid="dashboard-as-of" autocomplete="off" placeholder="Live (day)">
       </label>
+      <label>
+        Known day
+        <input type="text" class="as-of-input" data-testid="dashboard-known" autocomplete="off" placeholder="Latest (day)">
+      </label>
     </form>
 
     <div data-testid="dashboard-error" class="error-box" role="alert" hidden></div>
@@ -242,6 +246,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <th>Version</th>
               <th>Via</th>
               <th>Due</th>
+              <th>Accepted</th>
               <th>State</th>
             </tr>
           </thead>
@@ -262,6 +267,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   var refreshBtn = document.querySelector('[data-testid="dashboard-refresh"]');
   var ecoSelect = document.querySelector('[data-testid="exposures-ecosystem"]');
   var asOfInput = document.querySelector('[data-testid="dashboard-as-of"]');
+  var knownInput = document.querySelector('[data-testid="dashboard-known"]');
   var errorEl = document.querySelector('[data-testid="dashboard-error"]');
   var fleetEl = document.getElementById("fleet-view");
   var summaryDayEl = document.querySelector('[data-testid="summary-day"]');
@@ -351,6 +357,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       tdDue.setAttribute("data-testid", "exposure-" + key + "-due");
       tdDue.textContent = String(exp.fix_by);
 
+      var tdAcc = document.createElement("td");
+      tdAcc.className = "mono";
+      tdAcc.setAttribute("data-testid", "exposure-" + key + "-accepted");
+      tdAcc.textContent =
+        exp.accepted_until !== null && exp.accepted_until !== undefined
+          ? "until " + String(exp.accepted_until)
+          : "\u2014";
+
       var stateText = exp.exploited ? "exploited" : (exp.overdue ? "overdue" : "open");
       var tdState = document.createElement("td");
       tdState.className = "state-" + stateText;
@@ -362,6 +376,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       tr.appendChild(tdVer);
       tr.appendChild(tdVia);
       tr.appendChild(tdDue);
+      tr.appendChild(tdAcc);
       tr.appendChild(tdState);
       exposuresEl.appendChild(tr);
     }
@@ -392,15 +407,29 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
     var eco = ecoSelect.value || "";
     var asOfRaw = asOfInput ? String(asOfInput.value || "").trim() : "";
-    var summaryUrl = asOfRaw
-      ? "/summary?as_of=" + encodeURIComponent(asOfRaw)
-      : "/summary";
-    var exposuresUrl = eco
-      ? "/exposures?limit=50&ecosystem=" + encodeURIComponent(eco)
-      : "/exposures?limit=50";
+    var knownRaw = knownInput ? String(knownInput.value || "").trim() : "";
+    var summaryParams = [];
     if (asOfRaw) {
-      exposuresUrl += "&as_of=" + encodeURIComponent(asOfRaw);
+      summaryParams.push("as_of=" + encodeURIComponent(asOfRaw));
     }
+    if (knownRaw) {
+      summaryParams.push("known=" + encodeURIComponent(knownRaw));
+    }
+    var summaryUrl = summaryParams.length > 0
+      ? "/summary?" + summaryParams.join("&")
+      : "/summary";
+
+    var expParams = ["limit=50"];
+    if (eco) {
+      expParams.push("ecosystem=" + encodeURIComponent(eco));
+    }
+    if (asOfRaw) {
+      expParams.push("as_of=" + encodeURIComponent(asOfRaw));
+    }
+    if (knownRaw) {
+      expParams.push("known=" + encodeURIComponent(knownRaw));
+    }
+    var exposuresUrl = "/exposures?" + expParams.join("&");
     var headers = { Authorization: "Bearer " + token };
 
     try {
@@ -431,7 +460,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         if (seq !== requestSeq) {
           return;
         }
-        showError(extractApiError(errText, "Invalid as_of day."));
+        showError(extractApiError(errText, "Invalid as_of or known day."));
         return;
       }
       if (!sumResp.ok || !expResp.ok) {
@@ -488,6 +517,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   if (asOfInput) {
     asOfInput.addEventListener("change", function () {
+      if (!tokenAccepted && !isFleetOpen) {
+        return;
+      }
+      loadFleet(activeToken);
+    });
+  }
+
+  if (knownInput) {
+    knownInput.addEventListener("change", function () {
       if (!tokenAccepted && !isFleetOpen) {
         return;
       }
