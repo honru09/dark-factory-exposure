@@ -121,5 +121,8 @@ Antigravity seats.
   was not run locally.
 - Room export: `room.json` at the repository root, downloaded from the
   Band console after the run (refreshed at the end).
-- Video: link recorded in README.md once uploaded; shows the room, a
+- Video: https://youtu.be/CPzAsM1sMTg (2:48, public); shows the room, a
   seat handoff, and the result.
+- Submitted to the event hub as team "Three-Seat Exposure Band" (all six
+  steps complete; confirmation: "Submitted. You can still change it until
+  the window closes.").

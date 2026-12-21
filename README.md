@@ -25,5 +25,9 @@ S4.4 `08918eb`). See `PROGRESS.md` for the stage ledgers and commit
 hashes.
 
 ## Video
-To be linked here once uploaded (≤5 minutes, shows the room, a seat
+https://youtu.be/CPzAsM1sMTg (2:48, public; shows the room, a seat
 handoff, and the result).
+
+Submitted to the event hub as team "Three-Seat Exposure Band" (all six
+steps complete; confirmation: "Submitted. You can still change it until
+the window closes.").
