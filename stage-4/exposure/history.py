@@ -469,7 +469,34 @@ def replay_deployments_at_known(
             pv_cache[k] = pv
         return pv
 
-    # 5. For each deployment, match running_end against active_by_ep and replay ONLY open pairs.
+    # 5. Load any pre-history opened_day baselines (from v2/v1 or 2-hop v2->v3->v4 imports)
+    # where the earliest recorded scan for a deployment is (first_day, seq=0) while
+    # exposure_log preserved an earlier opened_day < first_day with opened_seq=0.
+    first_scan_zero: dict[str, int] = {}
+    for dep_id in running_end_by_dep:
+        sc = scans_by_dep[dep_id]
+        if sc and sc[0][1] == 0:
+            first_scan_zero[dep_id] = sc[0][0]
+
+    pre_open: dict[tuple[str, str], int] = {}
+    if first_scan_zero:
+        zero_deps = sorted(first_scan_zero.keys())
+        for offset in range(0, len(zero_deps), 500):
+            chunk = zero_deps[offset : offset + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = cur.execute(
+                f"SELECT deployment_id, advisory_id, MIN(opened_day) "
+                f"FROM exposure_log "
+                f"WHERE deployment_id IN ({placeholders}) AND opened_seq = 0 "
+                f"GROUP BY deployment_id, advisory_id",
+                chunk,
+            ).fetchall()
+            for dep_id, aid, min_oday in rows:
+                od = int(min_oday)
+                if od < first_scan_zero[dep_id]:
+                    pre_open[(dep_id, aid)] = od
+
+    # 6. For each deployment, match running_end against active_by_ep and replay ONLY open pairs.
     for dep_id, running_end in running_end_by_dep.items():
         matching: list[tuple[str, str, str, int, int | None, str]] = []
         replay_eps: set[tuple[str, str]] = set()
@@ -505,6 +532,7 @@ def replay_deployments_at_known(
                     pv = None if item is None else _get_pv(ep[0], item[0])
                     scan_events[ep].append((s_day, s_seq, pv))
 
+        first_day_zero = first_scan_zero.get(dep_id)
         matching.sort(key=lambda t: t[0])
         dep_out: list[tuple[str, str, str, int, int, int | None, str]] = []
         for aid, eco, pkg, end_sev, eff_exp, ver_str in matching:
@@ -517,16 +545,18 @@ def replay_deployments_at_known(
             active_ranges = None
             is_exposed = False
             open_day = 0
+            open_seq = 0
+            interval_count = 0
 
             while si < ns or ri < nr:
                 if ri >= nr or (
                     si < ns
                     and (s_list[si][0], s_list[si][1]) < (r_list[ri][0], r_list[ri][1])
                 ):
-                    ev_day, _ev_seq, running_ver = s_list[si]
+                    ev_day, ev_seq, running_ver = s_list[si]
                     si += 1
                 else:
-                    ev_day, _ev_seq, kind, rng_json, _sev = r_list[ri]
+                    ev_day, ev_seq, kind, rng_json, _sev = r_list[ri]
                     ri += 1
                     active_ranges = (
                         None if kind == "withdraw" else parse_stored_ranges(eco, rng_json)
@@ -540,10 +570,21 @@ def replay_deployments_at_known(
                 if not is_exposed and now_exposed:
                     is_exposed = True
                     open_day = ev_day
+                    open_seq = ev_seq
+                    interval_count += 1
                 elif is_exposed and not now_exposed:
                     is_exposed = False
 
             assert is_exposed, f"invariant violation replaying ({dep_id}, {aid})"
+            if (
+                first_day_zero is not None
+                and interval_count == 1
+                and open_day == first_day_zero
+                and open_seq == 0
+            ):
+                pre_d = pre_open.get((dep_id, aid))
+                if pre_d is not None:
+                    open_day = pre_d
             dep_out.append((aid, eco, pkg, open_day, end_sev, eff_exp, ver_str))
 
         result[dep_id] = dep_out
@@ -863,6 +904,26 @@ def replay_late_scan(
         for adv_id, r_day, r_seq, kind, rng_json in rows:
             revs_by_adv[adv_id].append((int(r_day), int(r_seq), kind, rng_json))
 
+    # Preserve pre-history opened_day baselines (from v2/v1 or 2-hop v2->v3->v4 imports)
+    # before deleting exposure_log: when the earliest scan is (first_day, seq=0), an
+    # interval that opens at (first_day, 0) inherits any earlier seq=0 opened_day.
+    first_scan_day = int(scans[0][0])
+    first_scan_seq = int(scans[0][1])
+    pre_open: dict[str, int] = {}
+    if first_scan_seq == 0:
+        for offset in range(0, len(adv_ids), 500):
+            chunk = adv_ids[offset : offset + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = cur.execute(
+                f"SELECT advisory_id, MIN(opened_day) FROM exposure_log "
+                f"WHERE deployment_id = ? AND advisory_id IN ({placeholders}) "
+                f"AND opened_seq = 0 AND opened_day < ? "
+                f"GROUP BY advisory_id",
+                [dep_id, *chunk, first_scan_day],
+            ).fetchall()
+            for adv_id, min_oday in rows:
+                pre_open[adv_id] = int(min_oday)
+
     # Replay each (dep_id, adv_id) pair in exact (day, seq) order.
     log_inserts: list[tuple[str, str, str, str, int, int, int | None, int | None]] = []
     exp_upserts: list[tuple[str, str, str, str, int, int]] = []
@@ -912,6 +973,16 @@ def replay_late_scan(
 
         if is_exposed:
             intervals.append((open_day, open_seq, None, None))
+
+        if (
+            intervals
+            and first_scan_seq == 0
+            and intervals[0][0] == first_scan_day
+            and intervals[0][1] == 0
+            and adv_id in pre_open
+        ):
+            _, _, c0_day, c0_seq = intervals[0]
+            intervals[0] = (pre_open[adv_id], 0, c0_day, c0_seq)
 
         for o_day, o_seq, c_day, c_seq in intervals:
             log_inserts.append((dep_id, adv_id, eco, pkg, o_day, o_seq, c_day, c_seq))
