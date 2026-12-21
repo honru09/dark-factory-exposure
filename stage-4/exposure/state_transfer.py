@@ -1,4 +1,4 @@
-"""§13 & Stage-3 Upgrades state transfer (GET /_test/export v3, POST /_test/import v3/v2/v1)."""
+"""§13 & Stage-4 Upgrades state transfer (GET /_test/export v4, POST /_test/import v4/v3/v2/v1)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any
 
 from .errors import validation_failed
 from .validation import (
+    MAX_INT64,
     canonical_json,
     parse_json_object,
     require_exact_keys,
@@ -33,6 +34,8 @@ from .versions import (
     version_in_ranges,
 )
 
+EXPORT_FORMAT_V4 = "exposure-stage4-export"
+EXPORT_SCHEMA_VERSION_V4 = 4
 EXPORT_FORMAT_V3 = "exposure-stage3-export"
 EXPORT_SCHEMA_VERSION_V3 = 3
 EXPORT_FORMAT_V2 = "exposure-stage2-export"
@@ -42,6 +45,30 @@ EXPORT_SCHEMA_VERSION_V1 = 1
 
 ENVELOPE_REQUIRED_KEYS = {"format", "schema_version", "checksum", "state"}
 
+STATE_REQUIRED_KEYS_V4 = {
+    "highest_accepted_day",
+    "min_as_of_day",
+    "min_known_day",
+    "min_scan_day",
+    "next_seq",
+    "day_rise",
+    "teams",
+    "callers",
+    "used_tokens",
+    "deployments",
+    "releases",
+    "advisories",
+    "advisory_revisions",
+    "deployment_packages",
+    "exposures",
+    "freezes",
+    "acceptances",
+    "plans",
+    "idempotency_keys",
+    "deployment_history",
+    "deployment_scans",
+    "exposure_log",
+}
 STATE_REQUIRED_KEYS_V3 = {
     "highest_accepted_day",
     "min_as_of_day",
@@ -88,6 +115,7 @@ STATE_REQUIRED_KEYS_V1 = {
     "idempotency_keys",
 }
 
+DAY_RISE_KEYS_V4 = {"seq", "new_day"}
 CALLER_KEYS = {"caller_id", "role", "team_id", "current_token"}
 DEPLOYMENT_KEYS = {
     "deployment_id",
@@ -96,9 +124,34 @@ DEPLOYMENT_KEYS = {
     "windows",
     "last_scan_day",
 }
+RELEASE_KEYS_V4 = {
+    "ecosystem",
+    "package",
+    "version",
+    "day",
+    "seq",
+    "yanked_day",
+    "yanked_seq",
+    "requires",
+}
 RELEASE_KEYS_V3 = {"ecosystem", "package", "version", "day", "yanked_day", "requires"}
 RELEASE_KEYS_V2 = {"ecosystem", "package", "version", "day", "yanked_day"}
 RELEASE_KEYS_V1 = {"package", "version", "day"}
+ADVISORY_KEYS_V4 = {
+    "advisory_id",
+    "ecosystem",
+    "package",
+    "ranges",
+    "severity",
+    "likelihood",
+    "published_day",
+    "published_seq",
+    "exploited_day",
+    "exploited_seq",
+    "exploited_req_day",
+    "amended_day",
+    "withdrawn_day",
+}
 ADVISORY_KEYS_V2 = {
     "advisory_id",
     "ecosystem",
@@ -118,8 +171,17 @@ ADVISORY_KEYS_V1 = {
     "published_day",
     "exploited_day",
 }
+ADVISORY_REV_KEYS_V4 = {"advisory_id", "kind", "day", "seq", "ranges", "severity"}
 DEP_PKG_KEYS_V2 = {"deployment_id", "ecosystem", "package", "version"}
 DEP_PKG_KEYS_V1 = {"deployment_id", "package", "version"}
+EXPOSURE_KEYS_V4 = {
+    "deployment_id",
+    "advisory_id",
+    "ecosystem",
+    "package",
+    "opened_day",
+    "opened_seq",
+}
 EXPOSURE_KEYS_V2 = {
     "deployment_id",
     "advisory_id",
@@ -130,6 +192,7 @@ EXPOSURE_KEYS_V2 = {
 }
 EXPOSURE_KEYS_V1 = {"deployment_id", "advisory_id", "package", "opened_day", "fix_by"}
 FREEZE_KEYS_V2 = {"deployment_id", "from", "until", "day"}
+ACCEPTANCE_KEYS_V4 = {"deployment_id", "advisory_id", "from", "until", "seq"}
 PLAN_KEYS = {"day", "slots", "upgrades"}
 PLAN_UPGRADE_KEYS_V2 = {"deployment_id", "ecosystem", "package", "version"}
 PLAN_UPGRADE_KEYS_V1 = {"deployment_id", "package", "version"}
@@ -142,9 +205,21 @@ IDEM_KEYS = {
     "response_status",
     "response_body",
 }
+DEP_HISTORY_KEYS_V4 = {"deployment_id", "day", "seq", "criticality", "windows"}
 DEP_HISTORY_KEYS_V3 = {"deployment_id", "day", "criticality", "windows"}
+DEP_SCAN_KEYS_V4 = {"deployment_id", "day", "seq", "packages"}
 DEP_SCAN_KEYS_V3 = {"deployment_id", "day", "packages"}
 DEP_SCAN_PKG_KEYS_V3 = {"ecosystem", "package", "version"}
+EXPOSURE_LOG_KEYS_V4 = {
+    "deployment_id",
+    "advisory_id",
+    "ecosystem",
+    "package",
+    "opened_day",
+    "opened_seq",
+    "closed_day",
+    "closed_seq",
+}
 EXPOSURE_LOG_KEYS_V3 = {
     "deployment_id",
     "advisory_id",
@@ -174,15 +249,33 @@ def _validate_json_object_str(value: Any, field: str) -> str:
 
 
 def export_snapshot_bytes(conn: sqlite3.Connection) -> bytes:
-    """Serialize full consistent Stage-3 DB snapshot into checksummed v3 JSON bytes."""
+    """Serialize full consistent Stage-4 DB snapshot into checksummed v4 JSON bytes."""
     orig_rf = conn.row_factory
     conn.row_factory = None
     try:
         meta_row = conn.execute(
-            "SELECT highest_accepted_day, min_as_of_day FROM meta WHERE id = 1"
+            "SELECT highest_accepted_day, min_as_of_day, min_known_day, min_scan_day, next_seq "
+            "FROM meta WHERE id = 1"
         ).fetchone()
-        highest_accepted_day = int(meta_row[0]) if meta_row else 0
-        min_as_of_day = int(meta_row[1]) if meta_row else 0
+        if meta_row:
+            highest_accepted_day = int(meta_row[0])
+            min_as_of_day = int(meta_row[1])
+            min_known_day = int(meta_row[2])
+            min_scan_day = int(meta_row[3])
+            next_seq = int(meta_row[4])
+        else:
+            highest_accepted_day = 0
+            min_as_of_day = 0
+            min_known_day = 0
+            min_scan_day = 0
+            next_seq = 0
+
+        day_rise = [
+            {"seq": int(seq), "new_day": int(nday)}
+            for seq, nday in conn.execute(
+                "SELECT seq, new_day FROM day_rise ORDER BY seq ASC"
+            ).fetchall()
+        ]
 
         teams = [
             row[0]
@@ -231,11 +324,13 @@ def export_snapshot_bytes(conn: sqlite3.Connection) -> bytes:
                 "package": pkg,
                 "version": ver,
                 "day": int(rday),
+                "seq": int(rseq),
                 "yanked_day": None if yday is None else int(yday),
+                "yanked_seq": None if yseq is None else int(yseq),
                 "requires": [] if req_json == "[]" else json.loads(req_json),
             }
-            for eco, pkg, ver, rday, yday, req_json in conn.execute(
-                "SELECT ecosystem, package, version, day, yanked_day, requires_json "
+            for eco, pkg, ver, rday, rseq, yday, yseq, req_json in conn.execute(
+                "SELECT ecosystem, package, version, day, seq, yanked_day, yanked_seq, requires_json "
                 "FROM releases ORDER BY ecosystem ASC, package ASC, canon_key ASC"
             ).fetchall()
         ]
@@ -249,12 +344,47 @@ def export_snapshot_bytes(conn: sqlite3.Connection) -> bytes:
                 "severity": int(sev),
                 "likelihood": int(lik),
                 "published_day": int(pday),
+                "published_seq": int(pseq),
                 "exploited_day": None if eday is None else int(eday),
+                "exploited_seq": None if eseq is None else int(eseq),
+                "exploited_req_day": None if ereq is None else int(ereq),
+                "amended_day": None if aday is None else int(aday),
+                "withdrawn_day": None if wday is None else int(wday),
             }
-            for aid, eco, pkg, rng_json, sev, lik, pday, eday in conn.execute(
+            for (
+                aid,
+                eco,
+                pkg,
+                rng_json,
+                sev,
+                lik,
+                pday,
+                pseq,
+                eday,
+                eseq,
+                ereq,
+                aday,
+                wday,
+            ) in conn.execute(
                 "SELECT advisory_id, ecosystem, package, ranges_json, severity, likelihood, "
-                "published_day, exploited_day "
+                "published_day, published_seq, exploited_day, exploited_seq, "
+                "exploited_req_day, amended_day, withdrawn_day "
                 "FROM advisories ORDER BY advisory_id ASC"
+            ).fetchall()
+        ]
+
+        advisory_revisions = [
+            {
+                "advisory_id": aid,
+                "kind": kind,
+                "day": int(rday),
+                "seq": int(rseq),
+                "ranges": json.loads(rng_json),
+                "severity": int(sev),
+            }
+            for aid, kind, rday, rseq, rng_json, sev in conn.execute(
+                "SELECT advisory_id, kind, day, seq, ranges_json, severity "
+                "FROM advisory_revisions ORDER BY advisory_id ASC, day ASC, seq ASC, id ASC"
             ).fetchall()
         ]
 
@@ -278,10 +408,10 @@ def export_snapshot_bytes(conn: sqlite3.Connection) -> bytes:
                 "ecosystem": eco,
                 "package": pkg,
                 "opened_day": int(oday),
-                "fix_by": int(fby),
+                "opened_seq": int(oseq),
             }
-            for dep_id, aid, eco, pkg, oday, fby in conn.execute(
-                "SELECT deployment_id, advisory_id, ecosystem, package, opened_day, fix_by "
+            for dep_id, aid, eco, pkg, oday, oseq in conn.execute(
+                "SELECT deployment_id, advisory_id, ecosystem, package, opened_day, opened_seq "
                 "FROM exposures ORDER BY deployment_id ASC, advisory_id ASC"
             ).fetchall()
         ]
@@ -296,6 +426,21 @@ def export_snapshot_bytes(conn: sqlite3.Connection) -> bytes:
             for dep_id, fday, uday, day in conn.execute(
                 "SELECT deployment_id, from_day, until_day, day "
                 "FROM freezes ORDER BY deployment_id ASC, from_day ASC, until_day ASC, day ASC, id ASC"
+            ).fetchall()
+        ]
+
+        acceptances = [
+            {
+                "deployment_id": dep_id,
+                "advisory_id": aid,
+                "from": int(fday),
+                "until": int(uday),
+                "seq": int(aseq),
+            }
+            for dep_id, aid, fday, uday, aseq in conn.execute(
+                "SELECT deployment_id, advisory_id, from_day, until_day, seq "
+                "FROM acceptances "
+                "ORDER BY deployment_id ASC, advisory_id ASC, from_day ASC, until_day ASC, seq ASC, id ASC"
             ).fetchall()
         ]
 
@@ -331,12 +476,14 @@ def export_snapshot_bytes(conn: sqlite3.Connection) -> bytes:
             {
                 "deployment_id": dep_id,
                 "day": int(hday),
+                "seq": int(hseq),
                 "criticality": int(crit),
                 "windows": json.loads(win_json),
             }
-            for dep_id, hday, crit, win_json in conn.execute(
-                "SELECT deployment_id, day, criticality, windows_json "
-                "FROM deployment_history ORDER BY id ASC"
+            for dep_id, hday, hseq, crit, win_json in conn.execute(
+                "SELECT deployment_id, day, seq, criticality, windows_json "
+                "FROM deployment_history "
+                "ORDER BY deployment_id ASC, day ASC, seq ASC, id ASC"
             ).fetchall()
         ]
 
@@ -344,14 +491,16 @@ def export_snapshot_bytes(conn: sqlite3.Connection) -> bytes:
             {
                 "deployment_id": dep_id,
                 "day": int(sday),
+                "seq": int(sseq),
                 "packages": [
                     {"ecosystem": p[0], "package": p[1], "version": p[2]}
                     for p in sorted(json.loads(pkgs_json), key=lambda x: (x[0], x[1]))
                 ],
             }
-            for dep_id, sday, pkgs_json in conn.execute(
-                "SELECT deployment_id, day, packages_json "
-                "FROM deployment_scans ORDER BY id ASC"
+            for dep_id, sday, sseq, pkgs_json in conn.execute(
+                "SELECT deployment_id, day, seq, packages_json "
+                "FROM deployment_scans "
+                "ORDER BY deployment_id ASC, day ASC, seq ASC, id ASC"
             ).fetchall()
         ]
 
@@ -362,12 +511,14 @@ def export_snapshot_bytes(conn: sqlite3.Connection) -> bytes:
                 "ecosystem": eco,
                 "package": pkg,
                 "opened_day": int(oday),
-                "fix_by": int(fby),
+                "opened_seq": int(oseq),
                 "closed_day": None if cday is None else int(cday),
+                "closed_seq": None if cseq is None else int(cseq),
             }
-            for dep_id, aid, eco, pkg, oday, fby, cday in conn.execute(
+            for dep_id, aid, eco, pkg, oday, oseq, cday, cseq in conn.execute(
                 "SELECT deployment_id, advisory_id, ecosystem, package, opened_day, "
-                "fix_by, closed_day FROM exposure_log ORDER BY id ASC"
+                "opened_seq, closed_day, closed_seq FROM exposure_log "
+                "ORDER BY deployment_id ASC, advisory_id ASC, opened_day ASC, opened_seq ASC, id ASC"
             ).fetchall()
         ]
     finally:
@@ -376,15 +527,21 @@ def export_snapshot_bytes(conn: sqlite3.Connection) -> bytes:
     state = {
         "highest_accepted_day": highest_accepted_day,
         "min_as_of_day": min_as_of_day,
+        "min_known_day": min_known_day,
+        "min_scan_day": min_scan_day,
+        "next_seq": next_seq,
+        "day_rise": day_rise,
         "teams": teams,
         "callers": callers,
         "used_tokens": used_tokens,
         "deployments": deployments,
         "releases": releases,
         "advisories": advisories,
+        "advisory_revisions": advisory_revisions,
         "deployment_packages": deployment_packages,
         "exposures": exposures,
         "freezes": freezes,
+        "acceptances": acceptances,
         "plans": plans,
         "idempotency_keys": idempotency_keys,
         "deployment_history": deployment_history,
@@ -394,8 +551,8 @@ def export_snapshot_bytes(conn: sqlite3.Connection) -> bytes:
     state_canon = canonical_json(state)
     checksum = hashlib.sha256(state_canon.encode("utf-8")).hexdigest()
     envelope_str = (
-        f'{{"format":"{EXPORT_FORMAT_V3}",'
-        f'"schema_version":{EXPORT_SCHEMA_VERSION_V3},'
+        f'{{"format":"{EXPORT_FORMAT_V4}",'
+        f'"schema_version":{EXPORT_SCHEMA_VERSION_V4},'
         f'"checksum":"{checksum}",'
         f'"state":{state_canon}}}'
     )
@@ -403,7 +560,7 @@ def export_snapshot_bytes(conn: sqlite3.Connection) -> bytes:
 
 
 def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
-    """Validate a Stage-3 (v3), Stage-2 (v2), or Stage-1 (v1) export document before mutating DB."""
+    """Validate a Stage-4 (v4), Stage-3 (v3), Stage-2 (v2), or Stage-1 (v1) export document."""
     envelope = parse_json_object(raw_body)
     require_exact_keys(envelope, ENVELOPE_REQUIRED_KEYS, context="import document")
 
@@ -412,7 +569,9 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
     if type(fmt) is not str or type(schema_version) is not int:
         raise validation_failed("Invalid export format or schema_version")
 
-    if fmt == EXPORT_FORMAT_V3 and schema_version == EXPORT_SCHEMA_VERSION_V3:
+    if fmt == EXPORT_FORMAT_V4 and schema_version == EXPORT_SCHEMA_VERSION_V4:
+        ver_tag = 4
+    elif fmt == EXPORT_FORMAT_V3 and schema_version == EXPORT_SCHEMA_VERSION_V3:
         ver_tag = 3
     elif fmt == EXPORT_FORMAT_V2 and schema_version == EXPORT_SCHEMA_VERSION_V2:
         ver_tag = 2
@@ -421,7 +580,8 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
     else:
         raise validation_failed("Unsupported or unrecognized export format/version")
 
-    is_v3 = ver_tag == 3
+    is_v4 = ver_tag == 4
+    has_v3_fields = ver_tag >= 3
     has_v2_fields = ver_tag >= 2
 
     checksum = envelope["checksum"]
@@ -438,27 +598,112 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
     if not hmac.compare_digest(checksum, expected_checksum):
         raise validation_failed("Export checksum mismatch")
 
-    require_exact_keys(
-        state,
-        STATE_REQUIRED_KEYS_V3
-        if is_v3
-        else (STATE_REQUIRED_KEYS_V2 if has_v2_fields else STATE_REQUIRED_KEYS_V1),
-        context="state",
+    req_state_keys = (
+        STATE_REQUIRED_KEYS_V4
+        if is_v4
+        else (
+            STATE_REQUIRED_KEYS_V3
+            if has_v3_fields
+            else (STATE_REQUIRED_KEYS_V2 if has_v2_fields else STATE_REQUIRED_KEYS_V1)
+        )
     )
+    require_exact_keys(state, req_state_keys, context="state")
 
     highest_day = validate_day(
         state["highest_accepted_day"], "state.highest_accepted_day"
     )
-    if is_v3:
-        min_as_of_day = validate_day(
-            state["min_as_of_day"], "state.min_as_of_day"
-        )
+    if is_v4:
+        min_as_of_day = validate_day(state["min_as_of_day"], "state.min_as_of_day")
+        min_known_day = validate_day(state["min_known_day"], "state.min_known_day")
+        min_scan_day = validate_day(state["min_scan_day"], "state.min_scan_day")
         if min_as_of_day > highest_day:
             raise validation_failed(
                 "state.min_as_of_day cannot exceed state.highest_accepted_day"
             )
+        if min_known_day > highest_day:
+            raise validation_failed(
+                "state.min_known_day cannot exceed state.highest_accepted_day"
+            )
+        if min_scan_day > highest_day:
+            raise validation_failed(
+                "state.min_scan_day cannot exceed state.highest_accepted_day"
+            )
+        next_seq = validate_strict_int(
+            state["next_seq"], "state.next_seq", min_val=0, max_val=MAX_INT64
+        )
+    elif has_v3_fields:
+        min_as_of_day = validate_day(state["min_as_of_day"], "state.min_as_of_day")
+        if min_as_of_day > highest_day:
+            raise validation_failed(
+                "state.min_as_of_day cannot exceed state.highest_accepted_day"
+            )
+        min_known_day = highest_day
+        min_scan_day = highest_day
+        next_seq = 0
     else:
         min_as_of_day = highest_day
+        min_known_day = highest_day
+        min_scan_day = highest_day
+        next_seq = 0
+
+    def _validate_seq(val: Any, field: str, min_val: int = 0) -> int:
+        seq_val = validate_strict_int(val, field, min_val=min_val, max_val=MAX_INT64)
+        if seq_val > next_seq:
+            raise validation_failed(f"Field '{field}' ({seq_val}) exceeds next_seq ({next_seq})")
+        return seq_val
+
+    # 0. day_rise (v4 only)
+    day_rise_rows: list[tuple[int, int]] = []
+    if is_v4:
+        raw_dr = state["day_rise"]
+        if type(raw_dr) is not list:
+            raise validation_failed("state.day_rise must be a list")
+        prev_dr_seq = 0
+        prev_dr_day = 0
+        for idx, item in enumerate(raw_dr):
+            if type(item) is not dict:
+                raise validation_failed(f"state.day_rise[{idx}] must be an object")
+            require_exact_keys(
+                item, DAY_RISE_KEYS_V4, context=f"state.day_rise[{idx}]"
+            )
+            dr_seq = _validate_seq(
+                item["seq"], f"state.day_rise[{idx}].seq", min_val=1
+            )
+            dr_day = validate_strict_int(
+                item["new_day"],
+                f"state.day_rise[{idx}].new_day",
+                min_val=1,
+                max_val=MAX_INT64,
+            )
+            if dr_day > highest_day:
+                raise validation_failed(
+                    f"state.day_rise[{idx}].new_day exceeds highest_accepted_day"
+                )
+            if dr_seq <= prev_dr_seq:
+                raise validation_failed(
+                    f"state.day_rise[{idx}].seq must be strictly increasing"
+                )
+            if dr_day <= prev_dr_day:
+                raise validation_failed(
+                    f"state.day_rise[{idx}].new_day must be strictly increasing"
+                )
+            prev_dr_seq = dr_seq
+            prev_dr_day = dr_day
+            day_rise_rows.append((dr_seq, dr_day))
+
+        if day_rise_rows:
+            if day_rise_rows[0][1] <= min_known_day:
+                raise validation_failed(
+                    "state.day_rise entries must have new_day > state.min_known_day"
+                )
+            if day_rise_rows[-1][1] != highest_day:
+                raise validation_failed(
+                    "Final state.day_rise.new_day must equal state.highest_accepted_day"
+                )
+        elif highest_day != min_known_day:
+            raise validation_failed(
+                "Empty state.day_rise requires highest_accepted_day == min_known_day"
+            )
 
     pv_cache: dict[tuple[str, str], ParsedVersion] = {}
 
@@ -511,7 +756,9 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
         if type(item) is not dict:
             raise validation_failed(f"state.callers[{idx}] must be an object")
         require_exact_keys(item, CALLER_KEYS, context=f"state.callers[{idx}]")
-        cid = validate_nonempty_str(item["caller_id"], f"state.callers[{idx}].caller_id")
+        cid = validate_nonempty_str(
+            item["caller_id"], f"state.callers[{idx}].caller_id"
+        )
         role = item["role"]
         if type(role) is not str or role not in ("feed", "scanner", "ops", "team"):
             raise validation_failed(f"Invalid role in state.callers[{idx}]")
@@ -559,6 +806,10 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
         non_empty = (
             highest_day != 0
             or min_as_of_day != 0
+            or min_known_day != 0
+            or min_scan_day != 0
+            or next_seq != 0
+            or bool(day_rise_rows)
             or bool(team_ids)
             or bool(used_tokens_set)
             or state["deployments"] != []
@@ -570,11 +821,18 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
             or state["plans"] != []
             or state["idempotency_keys"] != []
             or (
-                is_v3
+                has_v3_fields
                 and (
                     state["deployment_history"] != []
                     or state["deployment_scans"] != []
                     or state["exposure_log"] != []
+                )
+            )
+            or (
+                is_v4
+                and (
+                    state["advisory_revisions"] != []
+                    or state["acceptances"] != []
                 )
             )
         )
@@ -639,12 +897,19 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
     raw_releases = state["releases"]
     if type(raw_releases) is not list:
         raise validation_failed("state.releases must be a list")
-    release_canon_set: set[tuple[str, str, str]] = set()
-    release_rows: list[tuple[str, str, str, str, int, int | None, str]] = []
+    # (eco, pkg, canon_key) -> release seq
+    release_seq_map: dict[tuple[str, str, str], int] = {}
+    release_rows: list[
+        tuple[str, str, str, str, int, int, int | None, int | None, str]
+    ] = []
     rel_keys = (
-        RELEASE_KEYS_V3
-        if is_v3
-        else (RELEASE_KEYS_V2 if has_v2_fields else RELEASE_KEYS_V1)
+        RELEASE_KEYS_V4
+        if is_v4
+        else (
+            RELEASE_KEYS_V3
+            if has_v3_fields
+            else (RELEASE_KEYS_V2 if has_v2_fields else RELEASE_KEYS_V1)
+        )
     )
     for idx, item in enumerate(raw_releases):
         if type(item) is not dict:
@@ -662,10 +927,20 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
             raise validation_failed(
                 f"state.releases[{idx}].day exceeds highest_accepted_day"
             )
+        rseq = (
+            _validate_seq(item["seq"], f"state.releases[{idx}].seq")
+            if is_v4
+            else 0
+        )
         if has_v2_fields:
             raw_yank = item["yanked_day"]
             if raw_yank is None:
                 yanked_day: int | None = None
+                yanked_seq: int | None = None
+                if is_v4 and item["yanked_seq"] is not None:
+                    raise validation_failed(
+                        f"state.releases[{idx}].yanked_seq must be null when yanked_day is null"
+                    )
             else:
                 yanked_day = validate_day(
                     raw_yank, f"state.releases[{idx}].yanked_day"
@@ -674,9 +949,25 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                     raise validation_failed(
                         f"state.releases[{idx}].yanked_day out of valid range"
                     )
+                if is_v4:
+                    if item["yanked_seq"] is None:
+                        raise validation_failed(
+                            f"state.releases[{idx}].yanked_seq must be set when yanked_day is set"
+                        )
+                    yanked_seq = _validate_seq(
+                        item["yanked_seq"], f"state.releases[{idx}].yanked_seq"
+                    )
+                    if yanked_seq < rseq:
+                        raise validation_failed(
+                            f"state.releases[{idx}].yanked_seq cannot precede release seq"
+                        )
+                else:
+                    yanked_seq = 0
         else:
             yanked_day = None
-        if is_v3:
+            yanked_seq = None
+
+        if has_v3_fields:
             reqs = validate_requires(
                 eco, pkg, item["requires"], f"state.releases[{idx}].requires"
             )
@@ -688,22 +979,58 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
         else:
             req_json = "[]"
         rkey = (eco, pkg, pv.canon_key)
-        if rkey in release_canon_set:
+        if rkey in release_seq_map:
             raise validation_failed(f"Duplicate release ({eco}, {pkg}, {pv.text})")
-        release_canon_set.add(rkey)
+        release_seq_map[rkey] = rseq
         release_rows.append(
-            (eco, pkg, pv.canon_key, pv.text, day, yanked_day, req_json)
+            (eco, pkg, pv.canon_key, pv.text, day, rseq, yanked_day, yanked_seq, req_json)
         )
 
     # 6. Advisories
     raw_advisories = state["advisories"]
     if type(raw_advisories) is not list:
         raise validation_failed("state.advisories must be a list")
-    # adv_id -> (eco, pkg, severity, published_day, parsed_ranges)
-    advisory_meta: dict[str, tuple[str, str, int, int, list[ParsedRange]]] = {}
+    # adv_id -> (eco, pkg, severity, published_day, published_seq, raw_ranges,
+    #            parsed_ranges, exploited_req_day, exploited_seq, amended_day, withdrawn_day)
+    advisory_meta: dict[
+        str,
+        tuple[
+            str,
+            str,
+            int,
+            int,
+            int,
+            list[dict[str, str | None]],
+            list[ParsedRange],
+            int | None,
+            int | None,
+            int | None,
+            int | None,
+        ],
+    ] = {}
     advisories_by_ep: dict[tuple[str, str], list[tuple[str, list[ParsedRange]]]] = {}
-    advisory_rows: list[tuple[str, str, str, str, int, int, int, int | None]] = []
-    adv_keys = ADVISORY_KEYS_V2 if has_v2_fields else ADVISORY_KEYS_V1
+    advisory_rows: list[
+        tuple[
+            str,
+            str,
+            str,
+            str,
+            int,
+            int,
+            int,
+            int,
+            int | None,
+            int | None,
+            int | None,
+            int | None,
+            int | None,
+        ]
+    ] = []
+    adv_keys = (
+        ADVISORY_KEYS_V4
+        if is_v4
+        else (ADVISORY_KEYS_V2 if has_v2_fields else ADVISORY_KEYS_V1)
+    )
     for idx, item in enumerate(raw_advisories):
         if type(item) is not dict:
             raise validation_failed(f"state.advisories[{idx}] must be an object")
@@ -738,9 +1065,26 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
             raise validation_failed(
                 f"state.advisories[{idx}].published_day exceeds highest_accepted_day"
             )
+        pub_seq = (
+            _validate_seq(
+                item["published_seq"], f"state.advisories[{idx}].published_seq"
+            )
+            if is_v4
+            else 0
+        )
+
         raw_exp = item["exploited_day"]
         if raw_exp is None:
             exp_day: int | None = None
+            exp_seq: int | None = None
+            exp_req_day: int | None = None
+            if is_v4 and (
+                item["exploited_seq"] is not None
+                or item["exploited_req_day"] is not None
+            ):
+                raise validation_failed(
+                    f"state.advisories[{idx}] exploited_seq/exploited_req_day must be null when exploited_day is null"
+                )
         else:
             exp_day = validate_day(
                 raw_exp, f"state.advisories[{idx}].exploited_day"
@@ -749,12 +1093,246 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                 raise validation_failed(
                     f"state.advisories[{idx}].exploited_day out of valid range"
                 )
+            if is_v4:
+                if (
+                    item["exploited_seq"] is None
+                    or item["exploited_req_day"] is None
+                ):
+                    raise validation_failed(
+                        f"state.advisories[{idx}] exploited_seq and exploited_req_day must be set when exploited_day is set"
+                    )
+                exp_seq = _validate_seq(
+                    item["exploited_seq"], f"state.advisories[{idx}].exploited_seq"
+                )
+                exp_req_day = validate_day(
+                    item["exploited_req_day"],
+                    f"state.advisories[{idx}].exploited_req_day",
+                )
+                if exp_req_day < exp_day or exp_req_day > highest_day:
+                    raise validation_failed(
+                        f"state.advisories[{idx}].exploited_req_day out of valid range"
+                    )
+                if exp_seq < pub_seq:
+                    raise validation_failed(
+                        f"state.advisories[{idx}].exploited_seq cannot precede published_seq"
+                    )
+            else:
+                exp_seq = 0
+                exp_req_day = exp_day
+
+        if is_v4:
+            raw_amend = item["amended_day"]
+            if raw_amend is None:
+                amended_day: int | None = None
+            else:
+                amended_day = validate_day(
+                    raw_amend, f"state.advisories[{idx}].amended_day"
+                )
+                if amended_day < pub_day or amended_day > highest_day:
+                    raise validation_failed(
+                        f"state.advisories[{idx}].amended_day out of valid range"
+                    )
+
+            raw_withdraw = item["withdrawn_day"]
+            if raw_withdraw is None:
+                withdrawn_day: int | None = None
+            else:
+                withdrawn_day = validate_day(
+                    raw_withdraw, f"state.advisories[{idx}].withdrawn_day"
+                )
+                if withdrawn_day < pub_day or withdrawn_day > highest_day:
+                    raise validation_failed(
+                        f"state.advisories[{idx}].withdrawn_day out of valid range"
+                    )
+                if amended_day is not None and amended_day > withdrawn_day:
+                    raise validation_failed(
+                        f"state.advisories[{idx}].amended_day cannot exceed withdrawn_day"
+                    )
+                if exp_req_day is not None and exp_req_day > withdrawn_day:
+                    raise validation_failed(
+                        f"state.advisories[{idx}].exploited_req_day cannot exceed withdrawn_day"
+                    )
+        else:
+            amended_day = None
+            withdrawn_day = None
+
         ranges_json = json.dumps(raw_ranges, separators=(",", ":"), ensure_ascii=False)
-        advisory_meta[adv_id] = (eco, pkg, severity, pub_day, parsed_ranges)
-        advisories_by_ep.setdefault((eco, pkg), []).append((adv_id, parsed_ranges))
-        advisory_rows.append(
-            (adv_id, eco, pkg, ranges_json, severity, likelihood, pub_day, exp_day)
+        advisory_meta[adv_id] = (
+            eco,
+            pkg,
+            severity,
+            pub_day,
+            pub_seq,
+            raw_ranges,
+            parsed_ranges,
+            exp_req_day,
+            exp_seq,
+            amended_day,
+            withdrawn_day,
         )
+        if withdrawn_day is None:
+            advisories_by_ep.setdefault((eco, pkg), []).append((adv_id, parsed_ranges))
+        advisory_rows.append(
+            (
+                adv_id,
+                eco,
+                pkg,
+                ranges_json,
+                severity,
+                likelihood,
+                pub_day,
+                pub_seq,
+                exp_day,
+                exp_seq,
+                exp_req_day,
+                amended_day,
+                withdrawn_day,
+            )
+        )
+
+    # 6b. Advisory revisions (v4 validated; v3/v2/v1 synthesized as 'publish' seq=0)
+    advisory_rev_rows: list[tuple[str, str, int, int, str, int]] = []
+    # adv_id -> (withdraw_day, withdraw_seq) for withdrawn advisories
+    withdraw_moment: dict[str, tuple[int, int]] = {}
+    if is_v4:
+        raw_revs = state["advisory_revisions"]
+        if type(raw_revs) is not list:
+            raise validation_failed("state.advisory_revisions must be a list")
+        revs_by_adv: dict[
+            str,
+            list[tuple[str, int, int, list[dict[str, str | None]], str, int]],
+        ] = {}
+        for idx, item in enumerate(raw_revs):
+            if type(item) is not dict:
+                raise validation_failed(
+                    f"state.advisory_revisions[{idx}] must be an object"
+                )
+            require_exact_keys(
+                item, ADVISORY_REV_KEYS_V4, context=f"state.advisory_revisions[{idx}]"
+            )
+            adv_id = validate_id(
+                item["advisory_id"], f"state.advisory_revisions[{idx}].advisory_id"
+            )
+            if adv_id not in advisory_meta:
+                raise validation_failed(
+                    f"state.advisory_revisions[{idx}].advisory_id '{adv_id}' is unknown"
+                )
+            kind = item["kind"]
+            if type(kind) is not str or kind not in ("publish", "amend", "withdraw"):
+                raise validation_failed(
+                    f"state.advisory_revisions[{idx}].kind must be publish, amend, or withdraw"
+                )
+            rday = validate_day(
+                item["day"], f"state.advisory_revisions[{idx}].day"
+            )
+            if rday > highest_day:
+                raise validation_failed(
+                    f"state.advisory_revisions[{idx}].day exceeds highest_accepted_day"
+                )
+            rseq = _validate_seq(
+                item["seq"], f"state.advisory_revisions[{idx}].seq"
+            )
+            adv_eco = advisory_meta[adv_id][0]
+            raw_r, _parsed_r = validate_ranges(
+                adv_eco, item["ranges"], f"state.advisory_revisions[{idx}].ranges"
+            )
+            rsev = validate_strict_int(
+                item["severity"],
+                f"state.advisory_revisions[{idx}].severity",
+                min_val=0,
+                max_val=100,
+            )
+            rjson = json.dumps(raw_r, separators=(",", ":"), ensure_ascii=False)
+            revs_by_adv.setdefault(adv_id, []).append(
+                (kind, rday, rseq, raw_r, rjson, rsev)
+            )
+            advisory_rev_rows.append((adv_id, kind, rday, rseq, rjson, rsev))
+
+        for adv_id, meta_t in advisory_meta.items():
+            (
+                _eco,
+                _pkg,
+                adv_sev,
+                adv_pub_day,
+                adv_pub_seq,
+                adv_raw_ranges,
+                _adv_parsed,
+                adv_exp_req_day,
+                adv_exp_seq,
+                adv_amended_day,
+                adv_withdrawn_day,
+            ) = meta_t
+            rlist = revs_by_adv.get(adv_id)
+            if not rlist:
+                raise validation_failed(
+                    f"Advisory '{adv_id}' is missing advisory_revisions entries"
+                )
+            # First revision must be 'publish' matching published_day & published_seq.
+            k0, d0, s0, _rr0, _rj0, _sev0 = rlist[0]
+            if k0 != "publish" or d0 != adv_pub_day or s0 != adv_pub_seq:
+                raise validation_failed(
+                    f"First revision for advisory '{adv_id}' must match publish metadata"
+                )
+            last_amend_day: int | None = None
+            withdrew_at: tuple[int, int] | None = None
+            for r_idx in range(1, len(rlist)):
+                prev_k, prev_d, prev_s, prev_rr, _prev_rj, prev_sev = rlist[r_idx - 1]
+                cur_k, cur_d, cur_s, cur_rr, _cur_rj, cur_sev = rlist[r_idx]
+                if prev_k == "withdraw":
+                    raise validation_failed(
+                        f"Advisory '{adv_id}' cannot have revisions after withdrawal"
+                    )
+                if cur_k == "publish":
+                    raise validation_failed(
+                        f"Advisory '{adv_id}' has duplicate publish revision"
+                    )
+                if cur_d < prev_d or cur_s <= prev_s:
+                    raise validation_failed(
+                        f"Revisions for advisory '{adv_id}' must be strictly ordered in (day, seq)"
+                    )
+                if cur_k == "amend":
+                    last_amend_day = cur_d
+                else:
+                    # withdraw preserves the advisory's current ranges & severity
+                    if cur_rr != prev_rr or cur_sev != prev_sev:
+                        raise validation_failed(
+                            f"Withdrawal revision for '{adv_id}' must preserve ranges and severity"
+                        )
+                    withdrew_at = (cur_d, cur_s)
+
+            if last_amend_day != adv_amended_day:
+                raise validation_failed(
+                    f"Advisory '{adv_id}' amended_day does not match advisory_revisions"
+                )
+            if withdrew_at is None:
+                if adv_withdrawn_day is not None:
+                    raise validation_failed(
+                        f"Advisory '{adv_id}' has withdrawn_day without withdraw revision"
+                    )
+            else:
+                if adv_withdrawn_day != withdrew_at[0]:
+                    raise validation_failed(
+                        f"Advisory '{adv_id}' withdrawn_day does not match withdraw revision"
+                    )
+                withdraw_moment[adv_id] = withdrew_at
+                if adv_exp_req_day is not None and adv_exp_seq is not None:
+                    if (adv_exp_req_day, adv_exp_seq) >= withdrew_at:
+                        raise validation_failed(
+                            f"Advisory '{adv_id}' exploited event cannot occur at or after withdrawal"
+                        )
+
+            final_rr = rlist[-1][3]
+            final_sev = rlist[-1][5]
+            if final_rr != adv_raw_ranges or final_sev != adv_sev:
+                raise validation_failed(
+                    f"Final advisory_revisions entry for '{adv_id}' does not match advisories table"
+                )
+    else:
+        for row in advisory_rows:
+            # (adv_id, eco, pkg, ranges_json, severity, likelihood, pub_day, pub_seq, ...)
+            advisory_rev_rows.append(
+                (row[0], "publish", row[6], 0, row[3], row[4])
+            )
 
     # 7. Deployment packages
     raw_dep_pkgs = state["deployment_packages"]
@@ -769,7 +1347,9 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
     dp_keys = DEP_PKG_KEYS_V2 if has_v2_fields else DEP_PKG_KEYS_V1
     for idx, item in enumerate(raw_dep_pkgs):
         if type(item) is not dict:
-            raise validation_failed(f"state.deployment_packages[{idx}] must be an object")
+            raise validation_failed(
+                f"state.deployment_packages[{idx}] must be an object"
+            )
         require_exact_keys(
             item, dp_keys, context=f"state.deployment_packages[{idx}]"
         )
@@ -802,7 +1382,7 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
             raise validation_failed(
                 f"Duplicate deployment_package ({dep_id}, {eco}, {pkg})"
             )
-        if (eco, pkg, pv.canon_key) not in release_canon_set:
+        if (eco, pkg, pv.canon_key) not in release_seq_map:
             raise validation_failed(
                 f"state.deployment_packages[{idx}] references unreleased ({eco}, {pkg}, {pv.text})"
             )
@@ -816,14 +1396,19 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                 if version_in_ranges(eco, pv, parsed_ranges):
                     expected_exposures.add((dep_id, adv_id))
 
-    # 8. Exposures (exact Rule 2 and Rule 5 fix_by consistency)
+    # 8. Exposures (exact Rule 2; v3/v2/v1 also validate Rule 5 static fix_by)
     raw_exposures = state["exposures"]
     if type(raw_exposures) is not list:
         raise validation_failed("state.exposures must be a list")
     imported_exposures: set[tuple[str, str]] = set()
-    live_exp_map: dict[tuple[str, str], tuple[str, str, int, str]] = {}
-    exposure_rows: list[tuple[str, str, str, str, int, str]] = []
-    exp_keys = EXPOSURE_KEYS_V2 if has_v2_fields else EXPOSURE_KEYS_V1
+    # (dep_id, adv_id) -> (eco, pkg, opened_day, opened_seq)
+    live_exp_map: dict[tuple[str, str], tuple[str, str, int, int]] = {}
+    exposure_rows: list[tuple[str, str, str, str, int, int]] = []
+    exp_keys = (
+        EXPOSURE_KEYS_V4
+        if is_v4
+        else (EXPOSURE_KEYS_V2 if has_v2_fields else EXPOSURE_KEYS_V1)
+    )
     for idx, item in enumerate(raw_exposures):
         if type(item) is not dict:
             raise validation_failed(f"state.exposures[{idx}] must be an object")
@@ -845,7 +1430,11 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
         exp_key = (dep_id, adv_id)
         if exp_key in imported_exposures:
             raise validation_failed(f"Duplicate exposure ({dep_id}, {adv_id})")
-        adv_eco, adv_pkg, adv_sev, adv_pub_day, _ = advisory_meta[adv_id]
+        adv_eco, adv_pkg, adv_sev, adv_pub_day = advisory_meta[adv_id][:4]
+        if advisory_meta[adv_id][10] is not None:
+            raise validation_failed(
+                f"state.exposures[{idx}] references withdrawn advisory '{adv_id}'"
+            )
         eco = (
             validate_ecosystem(item["ecosystem"], f"state.exposures[{idx}].ecosystem")
             if has_v2_fields
@@ -867,25 +1456,32 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
             raise validation_failed(
                 f"state.exposures[{idx}].opened_day out of valid range"
             )
-        raw_fix_by = item["fix_by"]
-        if type(raw_fix_by) is not int:
-            raise validation_failed(f"state.exposures[{idx}].fix_by must be an integer")
-        expected_fix_by = opened_day + sla_days_for_severity(adv_sev)
-        if raw_fix_by != expected_fix_by:
-            raise validation_failed(
-                f"state.exposures[{idx}].fix_by does not match opened_day + SLA"
+        if is_v4:
+            opened_seq = _validate_seq(
+                item["opened_seq"], f"state.exposures[{idx}].opened_seq"
             )
-        fix_by_str = str(raw_fix_by)
+        else:
+            opened_seq = 0
+            raw_fix_by = item["fix_by"]
+            if type(raw_fix_by) is not int:
+                raise validation_failed(
+                    f"state.exposures[{idx}].fix_by must be an integer"
+                )
+            expected_fix_by = opened_day + sla_days_for_severity(adv_sev)
+            if raw_fix_by != expected_fix_by:
+                raise validation_failed(
+                    f"state.exposures[{idx}].fix_by does not match opened_day + SLA"
+                )
         imported_exposures.add(exp_key)
-        live_exp_map[exp_key] = (eco, pkg, opened_day, fix_by_str)
-        exposure_rows.append((dep_id, adv_id, eco, pkg, opened_day, fix_by_str))
+        live_exp_map[exp_key] = (eco, pkg, opened_day, opened_seq)
+        exposure_rows.append((dep_id, adv_id, eco, pkg, opened_day, opened_seq))
 
     if imported_exposures != expected_exposures:
         raise validation_failed(
             "Imported exposures do not match Rule 2 (deployment_packages vs advisories)"
         )
 
-    # 9. Freezes (v2/v3; empty for v1 migration)
+    # 9. Freezes (v4/v3/v2; empty for v1 migration)
     freeze_rows: list[tuple[str, int, int, int]] = []
     if has_v2_fields:
         raw_freezes = state["freezes"]
@@ -918,6 +1514,59 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                     f"state.freezes[{idx}].until must be at least from"
                 )
             freeze_rows.append((f_dep, f_from, f_until, f_day))
+
+    # 9b. Acceptances (v4 only; empty for v3/v2/v1)
+    acceptance_rows: list[tuple[str, str, int, int, int]] = []
+    if is_v4:
+        raw_acc = state["acceptances"]
+        if type(raw_acc) is not list:
+            raise validation_failed("state.acceptances must be a list")
+        for idx, item in enumerate(raw_acc):
+            if type(item) is not dict:
+                raise validation_failed(f"state.acceptances[{idx}] must be an object")
+            require_exact_keys(
+                item, ACCEPTANCE_KEYS_V4, context=f"state.acceptances[{idx}]"
+            )
+            a_dep = validate_id(
+                item["deployment_id"], f"state.acceptances[{idx}].deployment_id"
+            )
+            if a_dep not in dep_meta:
+                raise validation_failed(
+                    f"state.acceptances[{idx}].deployment_id '{a_dep}' is unknown"
+                )
+            a_adv = validate_id(
+                item["advisory_id"], f"state.acceptances[{idx}].advisory_id"
+            )
+            if a_adv not in advisory_meta:
+                raise validation_failed(
+                    f"state.acceptances[{idx}].advisory_id '{a_adv}' is unknown"
+                )
+            a_from = validate_day(item["from"], f"state.acceptances[{idx}].from")
+            a_until = validate_day(item["until"], f"state.acceptances[{idx}].until")
+            if a_from > highest_day:
+                raise validation_failed(
+                    f"state.acceptances[{idx}].from exceeds highest_accepted_day"
+                )
+            if a_from < advisory_meta[a_adv][3]:
+                raise validation_failed(
+                    f"state.acceptances[{idx}].from precedes advisory published_day"
+                )
+            if a_until < a_from:
+                raise validation_failed(
+                    f"state.acceptances[{idx}].until must be at least from"
+                )
+            a_seq = _validate_seq(
+                item["seq"], f"state.acceptances[{idx}].seq", min_val=1
+            )
+            if a_seq <= advisory_meta[a_adv][4]:
+                raise validation_failed(
+                    f"state.acceptances[{idx}].seq must exceed advisory published_seq"
+                )
+            if a_adv in withdraw_moment and (a_from, a_seq) >= withdraw_moment[a_adv]:
+                raise validation_failed(
+                    f"state.acceptances[{idx}] cannot occur at or after advisory withdrawal"
+                )
+            acceptance_rows.append((a_dep, a_adv, a_from, a_until, a_seq))
 
     # 10. Plans (shared-slot counting!)
     raw_plans = state["plans"]
@@ -976,7 +1625,7 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
             u_pv = _parse_ver_cached(
                 u_eco, up["version"], f"state.plans[{idx}].upgrades[{uidx}].version"
             )
-            if (u_eco, u_pkg, u_pv.canon_key) not in release_canon_set:
+            if (u_eco, u_pkg, u_pv.canon_key) not in release_seq_map:
                 raise validation_failed(
                     f"state.plans[{idx}].upgrades[{uidx}] references unreleased ({u_eco}, {u_pkg}, {u_pv.text})"
                 )
@@ -1011,7 +1660,7 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
             )
         )
 
-    # 11. Idempotency keys (preserved byte-for-byte verbatim for v1, v2, and v3!)
+    # 11. Idempotency keys (preserved byte-for-byte verbatim for v4, v3, v2, and v1!)
     raw_idems = state["idempotency_keys"]
     if type(raw_idems) is not list:
         raise validation_failed("state.idempotency_keys must be a list")
@@ -1019,7 +1668,9 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
     idem_rows: list[tuple[str, str, str, str, str, int, str]] = []
     for idx, item in enumerate(raw_idems):
         if type(item) is not dict:
-            raise validation_failed(f"state.idempotency_keys[{idx}] must be an object")
+            raise validation_failed(
+                f"state.idempotency_keys[{idx}] must be an object"
+            )
         require_exact_keys(item, IDEM_KEYS, context=f"state.idempotency_keys[{idx}]")
         cid = validate_nonempty_str(
             item["caller_id"], f"state.idempotency_keys[{idx}].caller_id"
@@ -1065,29 +1716,33 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
             (cid, ikey, method, path, req_body, resp_status, resp_body)
         )
 
-    # 12. Stage-3 v3 end-of-day history tables (strictly validated; skipped for v2/v1)
-    dep_history_rows: list[tuple[str, int, int, str]] = []
-    dep_scan_rows: list[tuple[str, int, str]] = []
-    exposure_log_rows: list[tuple[str, str, str, str, int, str, int | None]] = []
+    # 12. Historical tables (v4 sequenced; v3 mapped to seq=0; v2/v1 rebuilt after insert)
+    dep_history_rows: list[tuple[str, int, int, int, str]] = []
+    dep_scan_rows: list[tuple[str, int, int, str]] = []
+    exposure_log_rows: list[
+        tuple[str, str, str, str, int, int, int | None, int | None]
+    ] = []
 
-    if is_v3:
+    if has_v3_fields:
         # 12a. deployment_history
         raw_dh = state["deployment_history"]
         if type(raw_dh) is not list:
             raise validation_failed("state.deployment_history must be a list")
+        dh_keys = DEP_HISTORY_KEYS_V4 if is_v4 else DEP_HISTORY_KEYS_V3
         dh_min_day: dict[str, int] = {}
-        # dep_id -> (day, seq_idx, criticality, windows)
-        dh_latest: dict[str, tuple[int, int, int, list[int]]] = {}
+        # dep_id -> (day, seq, idx, criticality, windows)
+        dh_latest: dict[str, tuple[int, int, int, int, list[int]]] = {}
         for idx, item in enumerate(raw_dh):
             if type(item) is not dict:
                 raise validation_failed(
                     f"state.deployment_history[{idx}] must be an object"
                 )
             require_exact_keys(
-                item, DEP_HISTORY_KEYS_V3, context=f"state.deployment_history[{idx}]"
+                item, dh_keys, context=f"state.deployment_history[{idx}]"
             )
             dep_id = validate_id(
-                item["deployment_id"], f"state.deployment_history[{idx}].deployment_id"
+                item["deployment_id"],
+                f"state.deployment_history[{idx}].deployment_id",
             )
             if dep_id not in dep_meta:
                 raise validation_failed(
@@ -1098,18 +1753,23 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                 raise validation_failed(
                     f"state.deployment_history[{idx}].day exceeds highest_accepted_day"
                 )
+            hseq = (
+                _validate_seq(item["seq"], f"state.deployment_history[{idx}].seq")
+                if is_v4
+                else 0
+            )
             crit = validate_criticality(
                 item["criticality"], f"state.deployment_history[{idx}].criticality"
             )
             wins = validate_windows(
                 item["windows"], f"state.deployment_history[{idx}].windows"
             )
-            dep_history_rows.append((dep_id, hday, crit, json.dumps(wins)))
+            dep_history_rows.append((dep_id, hday, hseq, crit, json.dumps(wins)))
             if dep_id not in dh_min_day or hday < dh_min_day[dep_id]:
                 dh_min_day[dep_id] = hday
             prev = dh_latest.get(dep_id)
-            if prev is None or (hday, idx) > (prev[0], prev[1]):
-                dh_latest[dep_id] = (hday, idx, crit, wins)
+            if prev is None or (hday, hseq, idx) > (prev[0], prev[1], prev[2]):
+                dh_latest[dep_id] = (hday, hseq, idx, crit, wins)
 
         for dep_id, (dep_crit, dep_wins, _dep_lsd) in dep_meta.items():
             if dep_id not in dh_latest:
@@ -1120,7 +1780,7 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                 raise validation_failed(
                     f"Deployment '{dep_id}' has no deployment_history at or before min_as_of_day"
                 )
-            _ld, _li, l_crit, l_wins = dh_latest[dep_id]
+            _ld, _ls, _li, l_crit, l_wins = dh_latest[dep_id]
             if l_crit != dep_crit or l_wins != dep_wins:
                 raise validation_failed(
                     f"Latest deployment_history for '{dep_id}' does not match deployments table"
@@ -1130,9 +1790,10 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
         raw_ds = state["deployment_scans"]
         if type(raw_ds) is not list:
             raise validation_failed("state.deployment_scans must be a list")
-        # dep_id -> (day, seq_idx, pkg_map)
+        ds_keys = DEP_SCAN_KEYS_V4 if is_v4 else DEP_SCAN_KEYS_V3
+        # dep_id -> (day, seq, idx, pkg_map)
         ds_latest: dict[
-            str, tuple[int, int, dict[tuple[str, str], tuple[str, str]]]
+            str, tuple[int, int, int, dict[tuple[str, str], tuple[str, str]]]
         ] = {}
         for idx, item in enumerate(raw_ds):
             if type(item) is not dict:
@@ -1140,7 +1801,7 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                     f"state.deployment_scans[{idx}] must be an object"
                 )
             require_exact_keys(
-                item, DEP_SCAN_KEYS_V3, context=f"state.deployment_scans[{idx}]"
+                item, ds_keys, context=f"state.deployment_scans[{idx}]"
             )
             dep_id = validate_id(
                 item["deployment_id"], f"state.deployment_scans[{idx}].deployment_id"
@@ -1154,6 +1815,11 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                 raise validation_failed(
                     f"state.deployment_scans[{idx}].day exceeds highest_accepted_day"
                 )
+            sseq = (
+                _validate_seq(item["seq"], f"state.deployment_scans[{idx}].seq")
+                if is_v4
+                else 0
+            )
             raw_pkgs = item["packages"]
             if type(raw_pkgs) is not list:
                 raise validation_failed(
@@ -1189,9 +1855,14 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                     raise validation_failed(
                         f"Duplicate package ({eco}, {pkg}) in state.deployment_scans[{idx}]"
                     )
-                if (eco, pkg, pv.canon_key) not in release_canon_set:
+                rkey = (eco, pkg, pv.canon_key)
+                if rkey not in release_seq_map:
                     raise validation_failed(
                         f"state.deployment_scans[{idx}].packages[{pidx}] references unreleased ({eco}, {pkg}, {pv.text})"
+                    )
+                if is_v4 and release_seq_map[rkey] > sseq:
+                    raise validation_failed(
+                        f"state.deployment_scans[{idx}].packages[{pidx}] references release accepted after scan seq"
                     )
                 scan_pkg_map[ep] = (pv.text, pv.canon_key)
                 scan_tuples.append((eco, pkg, pv.text, pv.canon_key))
@@ -1201,10 +1872,10 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                 separators=(",", ":"),
                 ensure_ascii=False,
             )
-            dep_scan_rows.append((dep_id, sday, pkgs_json))
+            dep_scan_rows.append((dep_id, sday, sseq, pkgs_json))
             prev_s = ds_latest.get(dep_id)
-            if prev_s is None or (sday, idx) > (prev_s[0], prev_s[1]):
-                ds_latest[dep_id] = (sday, idx, scan_pkg_map)
+            if prev_s is None or (sday, sseq, idx) > (prev_s[0], prev_s[1], prev_s[2]):
+                ds_latest[dep_id] = (sday, sseq, idx, scan_pkg_map)
 
         for dep_id, (_dep_crit, _dep_wins, dep_lsd) in dep_meta.items():
             if dep_lsd is None:
@@ -1217,7 +1888,7 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                     raise validation_failed(
                         f"Deployment '{dep_id}' has last_scan_day={dep_lsd} but no deployment_scans"
                     )
-                latest_day, _lidx, latest_pkgs = ds_latest[dep_id]
+                latest_day, _lseq, _lidx, latest_pkgs = ds_latest[dep_id]
                 if latest_day != dep_lsd:
                     raise validation_failed(
                         f"Latest deployment_scans day ({latest_day}) for '{dep_id}' != last_scan_day ({dep_lsd})"
@@ -1231,14 +1902,17 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
         raw_el = state["exposure_log"]
         if type(raw_el) is not list:
             raise validation_failed("state.exposure_log must be a list")
-        log_open_map: dict[tuple[str, str], tuple[str, str, int, str]] = {}
-        # (dep_id, adv_id) -> last closed_day (None if currently open)
-        log_lifecycle: dict[tuple[str, str], int | None] = {}
+        el_keys = EXPOSURE_LOG_KEYS_V4 if is_v4 else EXPOSURE_LOG_KEYS_V3
+        log_open_map: dict[tuple[str, str], tuple[str, str, int, int]] = {}
+        # (dep_id, adv_id) -> last closed (day, seq) or None if currently open
+        log_lifecycle: dict[tuple[str, str], tuple[int, int] | None] = {}
         for idx, item in enumerate(raw_el):
             if type(item) is not dict:
-                raise validation_failed(f"state.exposure_log[{idx}] must be an object")
+                raise validation_failed(
+                    f"state.exposure_log[{idx}] must be an object"
+                )
             require_exact_keys(
-                item, EXPOSURE_LOG_KEYS_V3, context=f"state.exposure_log[{idx}]"
+                item, el_keys, context=f"state.exposure_log[{idx}]"
             )
             dep_id = validate_id(
                 item["deployment_id"], f"state.exposure_log[{idx}].deployment_id"
@@ -1258,7 +1932,7 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                 raise validation_failed(
                     f"state.exposure_log[{idx}].advisory_id '{adv_id}' is unknown"
                 )
-            adv_eco, adv_pkg, adv_sev, adv_pub_day, _ = advisory_meta[adv_id]
+            adv_eco, adv_pkg, adv_sev, adv_pub_day = advisory_meta[adv_id][:4]
             eco = validate_ecosystem(
                 item["ecosystem"], f"state.exposure_log[{idx}].ecosystem"
             )
@@ -1280,18 +1954,34 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                 raise validation_failed(
                     f"state.exposure_log[{idx}].opened_day out of valid range"
                 )
-            raw_fix_by = item["fix_by"]
-            if type(raw_fix_by) is not int:
-                raise validation_failed(
-                    f"state.exposure_log[{idx}].fix_by must be an integer"
+            if is_v4:
+                opened_seq = _validate_seq(
+                    item["opened_seq"], f"state.exposure_log[{idx}].opened_seq"
                 )
-            if raw_fix_by != opened_day + sla_days_for_severity(adv_sev):
-                raise validation_failed(
-                    f"state.exposure_log[{idx}].fix_by does not match opened_day + SLA"
-                )
+            else:
+                opened_seq = 0
+                raw_fix_by = item["fix_by"]
+                if type(raw_fix_by) is not int:
+                    raise validation_failed(
+                        f"state.exposure_log[{idx}].fix_by must be an integer"
+                    )
+                if raw_fix_by != opened_day + sla_days_for_severity(adv_sev):
+                    raise validation_failed(
+                        f"state.exposure_log[{idx}].fix_by does not match opened_day + SLA"
+                    )
+
             raw_closed = item["closed_day"]
             if raw_closed is None:
                 closed_day: int | None = None
+                closed_seq: int | None = None
+                if is_v4 and item["closed_seq"] is not None:
+                    raise validation_failed(
+                        f"state.exposure_log[{idx}].closed_seq must be null when closed_day is null"
+                    )
+                if adv_id in withdraw_moment:
+                    raise validation_failed(
+                        f"state.exposure_log[{idx}] leaves withdrawn advisory '{adv_id}' open"
+                    )
             else:
                 closed_day = validate_day(
                     raw_closed, f"state.exposure_log[{idx}].closed_day"
@@ -1299,6 +1989,32 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                 if closed_day < opened_day or closed_day > highest_day:
                     raise validation_failed(
                         f"state.exposure_log[{idx}].closed_day out of valid range"
+                    )
+                if is_v4:
+                    if item["closed_seq"] is None:
+                        raise validation_failed(
+                            f"state.exposure_log[{idx}].closed_seq must be set when closed_day is set"
+                        )
+                    closed_seq = _validate_seq(
+                        item["closed_seq"], f"state.exposure_log[{idx}].closed_seq"
+                    )
+                    if (closed_day, closed_seq) < (opened_day, opened_seq):
+                        raise validation_failed(
+                            f"state.exposure_log[{idx}] closed moment precedes opened moment"
+                        )
+                else:
+                    closed_seq = 0
+
+            if is_v4 and adv_id in withdraw_moment:
+                w_mom = withdraw_moment[adv_id]
+                if (opened_day, opened_seq) >= w_mom:
+                    raise validation_failed(
+                        f"state.exposure_log[{idx}] opens at or after advisory withdrawal"
+                    )
+                assert closed_day is not None and closed_seq is not None
+                if (closed_day, closed_seq) > w_mom:
+                    raise validation_failed(
+                        f"state.exposure_log[{idx}] closes after advisory withdrawal"
                     )
 
             ekey = (dep_id, adv_id)
@@ -1308,17 +2024,29 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
                     raise validation_failed(
                         f"state.exposure_log[{idx}] opens ({dep_id}, {adv_id}) while an earlier entry is still open"
                     )
-                if opened_day < prev_closed:
+                if (opened_day, opened_seq) < prev_closed:
                     raise validation_failed(
                         f"state.exposure_log[{idx}] overlaps an earlier closed entry for ({dep_id}, {adv_id})"
                     )
-            log_lifecycle[ekey] = closed_day
+            log_lifecycle[ekey] = (
+                None
+                if closed_day is None
+                else (closed_day, 0 if closed_seq is None else closed_seq)
+            )
 
-            fix_by_str = str(raw_fix_by)
             if closed_day is None:
-                log_open_map[ekey] = (eco, pkg, opened_day, fix_by_str)
+                log_open_map[ekey] = (eco, pkg, opened_day, opened_seq)
             exposure_log_rows.append(
-                (dep_id, adv_id, eco, pkg, opened_day, fix_by_str, closed_day)
+                (
+                    dep_id,
+                    adv_id,
+                    eco,
+                    pkg,
+                    opened_day,
+                    opened_seq,
+                    closed_day,
+                    closed_seq,
+                )
             )
 
         if log_open_map != live_exp_map:
@@ -1329,16 +2057,22 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
     return {
         "highest_accepted_day": highest_day,
         "min_as_of_day": min_as_of_day,
-        "rebuild_history": not is_v3,
+        "min_known_day": min_known_day,
+        "min_scan_day": min_scan_day,
+        "next_seq": next_seq,
+        "day_rise": day_rise_rows,
+        "rebuild_history": not has_v3_fields,
         "teams": team_rows,
         "callers": caller_rows,
         "used_tokens": used_token_rows,
         "deployments": deployment_rows,
         "releases": release_rows,
         "advisories": advisory_rows,
+        "advisory_revisions": advisory_rev_rows,
         "deployment_packages": dep_pkg_rows,
         "exposures": exposure_rows,
         "freezes": freeze_rows,
+        "acceptances": acceptance_rows,
         "plans": plan_rows,
         "idempotency_keys": idem_rows,
         "deployment_history": dep_history_rows,
@@ -1350,14 +2084,16 @@ def parse_and_validate_import(raw_body: bytes) -> dict[str, Any]:
 def apply_validated_import(
     conn: sqlite3.Connection, validated: dict[str, Any]
 ) -> None:
-    """Atomically replace all Stage-3 DB state inside caller's BEGIN IMMEDIATE transaction."""
+    """Atomically replace all Stage-4 DB state inside caller's BEGIN IMMEDIATE transaction."""
     conn.execute("DELETE FROM plans")
+    conn.execute("DELETE FROM acceptances")
     conn.execute("DELETE FROM freezes")
     conn.execute("DELETE FROM exposure_log")
     conn.execute("DELETE FROM deployment_scans")
     conn.execute("DELETE FROM deployment_history")
     conn.execute("DELETE FROM exposures")
     conn.execute("DELETE FROM deployment_packages")
+    conn.execute("DELETE FROM advisory_revisions")
     conn.execute("DELETE FROM advisories")
     conn.execute("DELETE FROM idempotency_keys")
     conn.execute("DELETE FROM releases")
@@ -1365,15 +2101,32 @@ def apply_validated_import(
     conn.execute("DELETE FROM teams")
     conn.execute("DELETE FROM callers")
     conn.execute("DELETE FROM used_tokens")
+    conn.execute("DELETE FROM day_rise")
 
     conn.execute(
-        "INSERT INTO meta (id, highest_accepted_day, min_as_of_day) VALUES (1, ?, ?) "
+        "INSERT INTO meta "
+        "(id, highest_accepted_day, min_as_of_day, min_known_day, min_scan_day, next_seq) "
+        "VALUES (1, ?, ?, ?, ?, ?) "
         "ON CONFLICT(id) DO UPDATE SET "
         "highest_accepted_day = excluded.highest_accepted_day, "
-        "min_as_of_day = excluded.min_as_of_day",
-        (validated["highest_accepted_day"], validated["min_as_of_day"]),
+        "min_as_of_day = excluded.min_as_of_day, "
+        "min_known_day = excluded.min_known_day, "
+        "min_scan_day = excluded.min_scan_day, "
+        "next_seq = excluded.next_seq",
+        (
+            validated["highest_accepted_day"],
+            validated["min_as_of_day"],
+            validated["min_known_day"],
+            validated["min_scan_day"],
+            validated["next_seq"],
+        ),
     )
 
+    if validated["day_rise"]:
+        conn.executemany(
+            "INSERT INTO day_rise (seq, new_day) VALUES (?, ?)",
+            validated["day_rise"],
+        )
     if validated["teams"]:
         conn.executemany(
             "INSERT INTO teams (team_id) VALUES (?)",
@@ -1400,16 +2153,25 @@ def apply_validated_import(
     if validated["releases"]:
         conn.executemany(
             "INSERT INTO releases "
-            "(ecosystem, package, canon_key, version, day, yanked_day, requires_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "(ecosystem, package, canon_key, version, day, seq, yanked_day, yanked_seq, requires_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             validated["releases"],
         )
     if validated["advisories"]:
         conn.executemany(
             "INSERT INTO advisories "
             "(advisory_id, ecosystem, package, ranges_json, severity, likelihood, "
-            "published_day, exploited_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "published_day, published_seq, exploited_day, exploited_seq, "
+            "exploited_req_day, amended_day, withdrawn_day) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             validated["advisories"],
+        )
+    if validated["advisory_revisions"]:
+        conn.executemany(
+            "INSERT INTO advisory_revisions "
+            "(advisory_id, kind, day, seq, ranges_json, severity) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            validated["advisory_revisions"],
         )
     if validated["deployment_packages"]:
         conn.executemany(
@@ -1421,7 +2183,7 @@ def apply_validated_import(
     if validated["exposures"]:
         conn.executemany(
             "INSERT INTO exposures "
-            "(deployment_id, advisory_id, ecosystem, package, opened_day, fix_by) "
+            "(deployment_id, advisory_id, ecosystem, package, opened_day, opened_seq) "
             "VALUES (?, ?, ?, ?, ?, ?)",
             validated["exposures"],
         )
@@ -1430,6 +2192,13 @@ def apply_validated_import(
             "INSERT INTO freezes (deployment_id, from_day, until_day, day) "
             "VALUES (?, ?, ?, ?)",
             validated["freezes"],
+        )
+    if validated["acceptances"]:
+        conn.executemany(
+            "INSERT INTO acceptances "
+            "(deployment_id, advisory_id, from_day, until_day, seq) "
+            "VALUES (?, ?, ?, ?, ?)",
+            validated["acceptances"],
         )
     if validated["plans"]:
         conn.executemany(
@@ -1446,19 +2215,20 @@ def apply_validated_import(
     if validated["deployment_history"]:
         conn.executemany(
             "INSERT INTO deployment_history "
-            "(deployment_id, day, criticality, windows_json) VALUES (?, ?, ?, ?)",
+            "(deployment_id, day, seq, criticality, windows_json) "
+            "VALUES (?, ?, ?, ?, ?)",
             validated["deployment_history"],
         )
     if validated["deployment_scans"]:
         conn.executemany(
-            "INSERT INTO deployment_scans (deployment_id, day, packages_json) "
-            "VALUES (?, ?, ?)",
+            "INSERT INTO deployment_scans (deployment_id, day, seq, packages_json) "
+            "VALUES (?, ?, ?, ?)",
             validated["deployment_scans"],
         )
     if validated["exposure_log"]:
         conn.executemany(
             "INSERT INTO exposure_log "
-            "(deployment_id, advisory_id, ecosystem, package, opened_day, fix_by, closed_day) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "(deployment_id, advisory_id, ecosystem, package, opened_day, opened_seq, "
+            "closed_day, closed_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             validated["exposure_log"],
         )
