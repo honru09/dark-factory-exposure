@@ -255,11 +255,64 @@ def parse_as_of_values(
     return as_of
 
 
-def collect_as_of_only(raw_query: str) -> list[str] | None:
-    """Collect `as_of` values from a query for routes that ignore other parameters.
+def parse_known_values(
+    values: list[str], as_of: int, highest_day: int, min_known_day: int = 0
+) -> int:
+    """Validate a collected `known` query parameter: one day max(as_of, min_known_day)..highest_day."""
+    if len(values) != 1:
+        raise validation_failed("Query parameter 'known' must be given once")
+    raw = values[0]
+    if not AS_OF_RE.match(raw):
+        raise validation_failed("Query parameter 'known' must be a non-negative integer")
+    known = int(raw)
+    if known < as_of:
+        raise validation_failed(
+            f"Query parameter 'known' must be at least as_of ({as_of})"
+        )
+    if known < min_known_day:
+        raise validation_failed(
+            f"Query parameter 'known' must be at least {min_known_day}"
+        )
+    if known > highest_day:
+        raise validation_failed(
+            f"Query parameter 'known' must be at most the highest accepted day {highest_day}"
+        )
+    return known
 
-    Returns None when `as_of` is absent. Unknown parameters stay ignored, as before.
-    """
+
+def parse_deployment_query(raw_query: str) -> list[str] | None:
+    """Collect `as_of` for GET /deployments/{id}; reject `known` and unknown params (422)."""
+    if not raw_query:
+        return None
+    pairs = urllib.parse.parse_qsl(raw_query, keep_blank_values=True)
+    as_of_values: list[str] = []
+    for key, val in pairs:
+        if key == "as_of":
+            as_of_values.append(val)
+        else:
+            raise validation_failed(f"Unknown query parameter '{key}'")
+    return as_of_values or None
+
+
+def parse_summary_query(raw_query: str) -> tuple[list[str] | None, list[str] | None]:
+    """Collect `as_of` and `known` for GET /summary; reject unknown params (422)."""
+    if not raw_query:
+        return None, None
+    pairs = urllib.parse.parse_qsl(raw_query, keep_blank_values=True)
+    as_of_values: list[str] = []
+    known_values: list[str] = []
+    for key, val in pairs:
+        if key == "as_of":
+            as_of_values.append(val)
+        elif key == "known":
+            known_values.append(val)
+        else:
+            raise validation_failed(f"Unknown query parameter '{key}'")
+    return (as_of_values or None), (known_values or None)
+
+
+def collect_as_of_only(raw_query: str) -> list[str] | None:
+    """Collect `as_of` values from a query for routes that ignore other parameters."""
     if not raw_query:
         return None
     pairs = urllib.parse.parse_qsl(raw_query, keep_blank_values=True)
@@ -306,26 +359,32 @@ def sla_days_for_severity(severity: int) -> int:
 
 def parse_exposures_query(
     raw_query: str,
-) -> tuple[str | None, str | None, int, tuple[str, str] | None, list[str] | None]:
-    """Strictly validate GET /exposures query parameters (§9 + Stage 2/3).
+) -> tuple[
+    str | None,
+    str | None,
+    int,
+    tuple[str, str] | None,
+    list[str] | None,
+    list[str] | None,
+]:
+    """Strictly validate GET /exposures query parameters (§9 + Stage 2/3/4).
 
-    `as_of` is only collected here (as raw strings); it is validated by the caller
-    after the deployment_id checks, so that 404 outranks an invalid `as_of`.
+    `as_of` and `known` are collected here and validated by the caller after the
+    deployment_id 404 check, with `known` strictly validated after `as_of`.
     """
     if not raw_query:
-        return None, None, 100, None, None
-    try:
-        pairs = urllib.parse.parse_qsl(
-            raw_query, keep_blank_values=True, strict_parsing=True
-        )
-    except ValueError as exc:
-        raise validation_failed("Malformed query string") from exc
+        return None, None, 100, None, None, None
+    pairs = urllib.parse.parse_qsl(raw_query, keep_blank_values=True)
 
     params: dict[str, str] = {}
     as_of_values: list[str] = []
+    known_values: list[str] = []
     for key, val in pairs:
         if key == "as_of":
             as_of_values.append(val)
+            continue
+        if key == "known":
+            known_values.append(val)
             continue
         if key not in EXPOSURES_QUERY_KEYS:
             raise validation_failed(f"Unknown query parameter '{key}'")
@@ -357,4 +416,11 @@ def parse_exposures_query(
         after_cursor = (parts[0], parts[1])
 
     dep_filter = params.get("deployment_id")
-    return dep_filter, eco_filter, limit, after_cursor, (as_of_values or None)
+    return (
+        dep_filter,
+        eco_filter,
+        limit,
+        after_cursor,
+        (as_of_values or None),
+        (known_values or None),
+    )

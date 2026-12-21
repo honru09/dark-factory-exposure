@@ -360,6 +360,16 @@ class ExposureRequestHandler(BaseHTTPRequestHandler):
                     idempotency_headers=idem_headers,
                     raw_body=raw_body,
                 )
+            elif path == "/acceptances":
+                if method != "POST":
+                    raise method_not_allowed()
+                raw_body = _consume_body()
+                resp = service.handle_post_acceptances(
+                    path=path,
+                    auth_headers=auth_headers,
+                    idempotency_headers=idem_headers,
+                    raw_body=raw_body,
+                )
             elif path == "/plans":
                 if method != "POST":
                     raise method_not_allowed()

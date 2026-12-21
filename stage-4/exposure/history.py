@@ -1,4 +1,4 @@
-"""Stage 4 temporal engine: (day, seq) timeline replay, dynamic fix_by, `via`, and `as_of` reads.
+"""Stage 4 temporal & bitemporal engine: (day, seq) replay, `as_of`, `known`, dynamic fix_by, acceptances.
 
 History is durable and moment-ordered by (day, seq) in SQLite:
 
@@ -6,6 +6,8 @@ History is durable and moment-ordered by (day, seq) in SQLite:
 * ``deployment_scans``   every accepted scan with (day, seq) and its packages;
 * ``deployment_history`` every deployment change with (day, seq) and criticality/windows;
 * ``advisory_revisions`` publish, amend, and withdraw events with (day, seq), ranges, and severity;
+* ``acceptances``        accepted-risk windows (from_day, until_day, seq);
+* ``day_rise``           (seq, new_day) whenever highest_accepted_day increases (for `known` cutoff);
 * ``releases``           carries day, seq, and requires_json;
 * ``advisories``         carries current ranges/severity, published_day/seq, exploited_day/seq/req_day,
                          amended_day, and withdrawn_day.
@@ -32,22 +34,39 @@ def _decode_requires_names(requires_json: str) -> tuple[str, ...]:
     return tuple(item["package"] for item in json.loads(requires_json))
 
 
-def load_requires_map(conn: sqlite3.Connection) -> RequiresMap:
-    """Requirements of every release that lists any.
+def resolve_known_max_seq(conn: sqlite3.Connection, known: int) -> int | None:
+    """Return max accepted seq before the first request with day > `known`, or None if all."""
+    row = conn.execute(
+        "SELECT MIN(seq) FROM day_rise WHERE new_day > ?",
+        (known,),
+    ).fetchone()
+    if row is None or row[0] is None:
+        return None
+    return int(row[0]) - 1
+
+
+def load_requires_map(
+    conn: sqlite3.Connection, max_seq: int | None = None
+) -> RequiresMap:
+    """Requirements of every release that lists any (respecting `max_seq` when `known` is given).
 
     Release `requires` is immutable by (ecosystem, package, canon_key), and
     `compute_via` only inspects packages present in `running`, so late scans
     referencing later-dated releases resolve their full `via` graph on earlier
-    `as_of` days.
+    `as_of` days while `max_seq` excludes releases accepted after day `known`.
     """
     sql = (
         "SELECT ecosystem, package, canon_key, requires_json FROM releases "
         "WHERE requires_json != '[]'"
     )
+    params: tuple[Any, ...] = ()
+    if max_seq is not None:
+        sql += " AND seq <= ?"
+        params = (max_seq,)
     cur = conn.cursor()
     cur.row_factory = None
     result: RequiresMap = {}
-    for eco, pkg, ck, req_json in cur.execute(sql):
+    for eco, pkg, ck, req_json in cur.execute(sql, params):
         names = _decode_requires_names(req_json)
         if names:
             result[(eco, pkg, ck)] = names
@@ -112,26 +131,42 @@ def live_running_batch(
 
 
 def scan_at(
-    conn: sqlite3.Connection, deployment_id: str, as_of: int
+    conn: sqlite3.Connection,
+    deployment_id: str,
+    as_of: int,
+    max_seq: int | None = None,
 ) -> tuple[int, list[list[str]]] | None:
-    """Latest scan with day <= as_of in (day, seq) order: (day, [[eco, pkg, version, ck], ...])."""
+    """Latest scan with day <= as_of (and seq <= max_seq) in (day, seq) order."""
     cur = conn.cursor()
     cur.row_factory = None
-    row = cur.execute(
-        "SELECT day, packages_json FROM deployment_scans "
-        "WHERE deployment_id = ? AND day <= ? "
-        "ORDER BY day DESC, seq DESC, id DESC LIMIT 1",
-        (deployment_id, as_of),
-    ).fetchone()
+    if max_seq is None:
+        row = cur.execute(
+            "SELECT day, packages_json FROM deployment_scans "
+            "WHERE deployment_id = ? AND day <= ? "
+            "ORDER BY day DESC, seq DESC, id DESC LIMIT 1",
+            (deployment_id, as_of),
+        ).fetchone()
+    else:
+        row = cur.execute(
+            "SELECT day, packages_json FROM deployment_scans "
+            "WHERE deployment_id = ? AND day <= ? AND seq <= ? "
+            "ORDER BY day DESC, seq DESC, id DESC LIMIT 1",
+            (deployment_id, as_of, max_seq),
+        ).fetchone()
     if row is None:
         return None
     return int(row[0]), json.loads(row[1])
 
 
-def running_at(conn: sqlite3.Connection, deployment_id: str, as_of: int | None) -> Running:
+def running_at(
+    conn: sqlite3.Connection,
+    deployment_id: str,
+    as_of: int | None,
+    max_seq: int | None = None,
+) -> Running:
     if as_of is None:
         return live_running_batch(conn, [deployment_id])[deployment_id]
-    scan = scan_at(conn, deployment_id, as_of)
+    scan = scan_at(conn, deployment_id, as_of, max_seq=max_seq)
     if scan is None:
         return {}
     return {(p[0], p[1]): (p[2], p[3]) for p in scan[1]}
@@ -141,11 +176,12 @@ def via_for_deployments(
     conn: sqlite3.Connection,
     deployment_ids: list[str],
     as_of: int | None,
+    max_seq: int | None = None,
 ) -> tuple[dict[str, Running], dict[str, dict[tuple[str, str], list[str]]]]:
-    """Running packages and `via` per deployment, as of the end of `as_of` (or now)."""
+    """Running packages and `via` per deployment, as of `(as_of, max_seq)` (or live)."""
     if not deployment_ids:
         return {}, {}
-    requires_map = load_requires_map(conn)
+    requires_map = load_requires_map(conn, max_seq=max_seq)
     if as_of is None:
         running_by_dep = live_running_batch(conn, deployment_ids)
     else:
@@ -153,12 +189,20 @@ def via_for_deployments(
         cur.row_factory = None
         running_by_dep = {}
         for dep_id in deployment_ids:
-            row = cur.execute(
-                "SELECT packages_json FROM deployment_scans "
-                "WHERE deployment_id = ? AND day <= ? "
-                "ORDER BY day DESC, seq DESC, id DESC LIMIT 1",
-                (dep_id, as_of),
-            ).fetchone()
+            if max_seq is None:
+                row = cur.execute(
+                    "SELECT packages_json FROM deployment_scans "
+                    "WHERE deployment_id = ? AND day <= ? "
+                    "ORDER BY day DESC, seq DESC, id DESC LIMIT 1",
+                    (dep_id, as_of),
+                ).fetchone()
+            else:
+                row = cur.execute(
+                    "SELECT packages_json FROM deployment_scans "
+                    "WHERE deployment_id = ? AND day <= ? AND seq <= ? "
+                    "ORDER BY day DESC, seq DESC, id DESC LIMIT 1",
+                    (dep_id, as_of, max_seq),
+                ).fetchone()
             if row is None:
                 running_by_dep[dep_id] = {}
             else:
@@ -173,17 +217,24 @@ def via_for_deployments(
 
 
 def advisory_severity_at_batch(
-    conn: sqlite3.Connection, advisory_ids: list[str], as_of: int
+    conn: sqlite3.Connection,
+    advisory_ids: list[str],
+    as_of: int,
+    max_seq: int | None = None,
 ) -> dict[str, int]:
-    """Severity of each listed advisory at the end of `as_of`."""
+    """Severity of each listed advisory at the end of `(as_of, max_seq)`."""
     if not advisory_ids:
         return {}
     cur = conn.cursor()
     cur.row_factory = None
     result: dict[str, int] = {}
+    seq_clause = "" if max_seq is None else " AND seq <= ?"
     for offset in range(0, len(advisory_ids), 500):
         chunk = advisory_ids[offset : offset + 500]
         placeholders = ",".join("?" for _ in chunk)
+        params: list[Any] = [*chunk, as_of]
+        if max_seq is not None:
+            params.append(max_seq)
         rows = cur.execute(
             f"SELECT advisory_id, severity FROM ("
             f"  SELECT advisory_id, severity, "
@@ -192,32 +243,318 @@ def advisory_severity_at_batch(
             f"           ORDER BY day DESC, seq DESC, id DESC"
             f"         ) AS rn "
             f"  FROM advisory_revisions "
-            f"  WHERE advisory_id IN ({placeholders}) AND day <= ?"
+            f"  WHERE advisory_id IN ({placeholders}) AND day <= ?{seq_clause}"
             f") WHERE rn = 1",
-            [*chunk, as_of],
+            params,
         ).fetchall()
         for adv_id, sev in rows:
             result[adv_id] = int(sev)
     return result
 
 
-def criticality_map_at(conn: sqlite3.Connection, as_of: int) -> dict[str, int]:
-    """Criticality each deployment had at the end of `as_of` in (day, seq) order."""
+def accepted_until_map(
+    conn: sqlite3.Connection,
+    day_read: int,
+    max_seq: int | None = None,
+    deployment_ids: list[str] | None = None,
+) -> dict[tuple[str, str], int]:
+    """Map (deployment_id, advisory_id) -> MAX(until_day) for acceptances covering `day_read`."""
     cur = conn.cursor()
     cur.row_factory = None
-    rows = cur.execute(
-        "SELECT d.deployment_id, ("
-        "  SELECT h.criticality FROM deployment_history h "
-        "  WHERE h.deployment_id = d.deployment_id AND h.day <= ? "
-        "  ORDER BY h.day DESC, h.seq DESC, h.id DESC LIMIT 1"
-        ") FROM deployments d",
-        (as_of,),
-    ).fetchall()
+    seq_clause = "" if max_seq is None else " AND seq <= ?"
+    result: dict[tuple[str, str], int] = {}
+
+    if deployment_ids is None:
+        params: list[Any] = [day_read, day_read]
+        if max_seq is not None:
+            params.append(max_seq)
+        rows = cur.execute(
+            f"SELECT deployment_id, advisory_id, MAX(until_day) "
+            f"FROM acceptances "
+            f"WHERE from_day <= ? AND until_day >= ?{seq_clause} "
+            f"GROUP BY deployment_id, advisory_id",
+            params,
+        ).fetchall()
+        for dep_id, adv_id, until_day in rows:
+            result[(dep_id, adv_id)] = int(until_day)
+        return result
+
+    if not deployment_ids:
+        return result
+
+    for offset in range(0, len(deployment_ids), 500):
+        chunk = deployment_ids[offset : offset + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        params = [*chunk, day_read, day_read]
+        if max_seq is not None:
+            params.append(max_seq)
+        rows = cur.execute(
+            f"SELECT deployment_id, advisory_id, MAX(until_day) "
+            f"FROM acceptances "
+            f"WHERE deployment_id IN ({placeholders}) "
+            f"AND from_day <= ? AND until_day >= ?{seq_clause} "
+            f"GROUP BY deployment_id, advisory_id",
+            params,
+        ).fetchall()
+        for dep_id, adv_id, until_day in rows:
+            result[(dep_id, adv_id)] = int(until_day)
+    return result
+
+
+def criticality_map_at(
+    conn: sqlite3.Connection, as_of: int, max_seq: int | None = None
+) -> dict[str, int]:
+    """Criticality each deployment had at the end of `(as_of, max_seq)`."""
+    cur = conn.cursor()
+    cur.row_factory = None
+    if max_seq is None:
+        rows = cur.execute(
+            "SELECT d.deployment_id, ("
+            "  SELECT h.criticality FROM deployment_history h "
+            "  WHERE h.deployment_id = d.deployment_id AND h.day <= ? "
+            "  ORDER BY h.day DESC, h.seq DESC, h.id DESC LIMIT 1"
+            ") FROM deployments d",
+            (as_of,),
+        ).fetchall()
+    else:
+        rows = cur.execute(
+            "SELECT d.deployment_id, ("
+            "  SELECT h.criticality FROM deployment_history h "
+            "  WHERE h.deployment_id = d.deployment_id AND h.day <= ? AND h.seq <= ? "
+            "  ORDER BY h.day DESC, h.seq DESC, h.id DESC LIMIT 1"
+            ") FROM deployments d",
+            (as_of, max_seq),
+        ).fetchall()
     return {dep_id: int(crit) for dep_id, crit in rows if crit is not None}
 
 
-def summary_as_of(conn: sqlite3.Connection, d: int) -> dict[str, int]:
-    """Counts and risk of exposures open at end of day `d` using dynamic Rule-5 fix_by."""
+def dirty_deployments_for_known(
+    conn: sqlite3.Connection, as_of: int, max_seq: int
+) -> set[str]:
+    """Deployments that received any scan accepted after `max_seq` with day <= `as_of`."""
+    cur = conn.cursor()
+    cur.row_factory = None
+    rows = cur.execute(
+        "SELECT DISTINCT deployment_id FROM deployment_scans "
+        "WHERE seq > ? AND day <= ?",
+        (max_seq, as_of),
+    ).fetchall()
+    return {r[0] for r in rows}
+
+
+def replay_deployments_at_known(
+    conn: sqlite3.Connection,
+    dep_ids: list[str],
+    as_of: int,
+    max_seq: int,
+    eco_filter: str | None = None,
+) -> dict[str, list[tuple[str, str, str, int, int, int | None, str]]]:
+    """Replay open exposures at `(as_of, max_seq)` for the given deployments.
+
+    Returns dep_id -> sorted list of
+      (advisory_id, ecosystem, package, opened_day, severity_at_d, eff_exploited_day, version_str).
+    """
+    result: dict[str, list[tuple[str, str, str, int, int, int | None, str]]] = {
+        d: [] for d in dep_ids
+    }
+    if not dep_ids:
+        return result
+
+    cur = conn.cursor()
+    cur.row_factory = None
+
+    # 1. Load all scans for dep_ids with day <= as_of AND seq <= max_seq.
+    scans_by_dep: dict[str, list[tuple[int, int, str]]] = {d: [] for d in dep_ids}
+    for offset in range(0, len(dep_ids), 500):
+        chunk = dep_ids[offset : offset + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = cur.execute(
+            f"SELECT deployment_id, day, seq, packages_json FROM deployment_scans "
+            f"WHERE deployment_id IN ({placeholders}) AND day <= ? AND seq <= ? "
+            f"ORDER BY deployment_id ASC, day ASC, seq ASC, id ASC",
+            [*chunk, as_of, max_seq],
+        ).fetchall()
+        for dep_id, s_day, s_seq, pkgs_json in rows:
+            scans_by_dep[dep_id].append((int(s_day), int(s_seq), pkgs_json))
+
+    # 2. Extract end-of-(as_of, max_seq) running packages per deployment.
+    running_end_by_dep: dict[str, dict[tuple[str, str], tuple[str, str]]] = {}
+    needed_eps: set[tuple[str, str]] = set()
+    for dep_id in dep_ids:
+        sc = scans_by_dep[dep_id]
+        if not sc:
+            continue
+        rmap: dict[tuple[str, str], tuple[str, str]] = {}
+        for p in json.loads(sc[-1][2]):
+            eco, pkg, ver, ck = p[0], p[1], p[2], p[3]
+            if eco_filter is not None and eco != eco_filter:
+                continue
+            rmap[(eco, pkg)] = (ver, ck)
+            needed_eps.add((eco, pkg))
+        if rmap:
+            running_end_by_dep[dep_id] = rmap
+
+    if not needed_eps:
+        return result
+
+    # 3. Load all candidate advisories (including later-withdrawn ones!) for needed_eps.
+    eps_by_eco: dict[str, list[str]] = {}
+    for eco, pkg in needed_eps:
+        eps_by_eco.setdefault(eco, []).append(pkg)
+
+    adv_meta: dict[str, tuple[str, str, int | None]] = {}  # aid -> (eco, pkg, eff_exp_day)
+    for eco, pkg_names in eps_by_eco.items():
+        for offset in range(0, len(pkg_names), 500):
+            chunk = pkg_names[offset : offset + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = cur.execute(
+                f"SELECT advisory_id, ecosystem, package, exploited_day, exploited_seq "
+                f"FROM advisories WHERE ecosystem = ? AND package IN ({placeholders})",
+                [eco, *chunk],
+            ).fetchall()
+            for aid, a_eco, a_pkg, exp_day, exp_seq in rows:
+                eff_exp = (
+                    int(exp_day)
+                    if (
+                        exp_day is not None
+                        and exp_seq is not None
+                        and int(exp_seq) <= max_seq
+                    )
+                    else None
+                )
+                adv_meta[aid] = (a_eco, a_pkg, eff_exp)
+
+    if not adv_meta:
+        return result
+
+    # 4. Load all advisory_revisions with day <= as_of AND seq <= max_seq.
+    revs_by_adv: dict[str, list[tuple[int, int, str, str, int]]] = {}
+    adv_ids = list(adv_meta.keys())
+    for offset in range(0, len(adv_ids), 500):
+        chunk = adv_ids[offset : offset + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = cur.execute(
+            f"SELECT advisory_id, day, seq, kind, ranges_json, severity "
+            f"FROM advisory_revisions "
+            f"WHERE advisory_id IN ({placeholders}) AND day <= ? AND seq <= ? "
+            f"ORDER BY advisory_id ASC, day ASC, seq ASC, id ASC",
+            [*chunk, as_of, max_seq],
+        ).fetchall()
+        for aid, r_day, r_seq, kind, rng_json, sev in rows:
+            revs_by_adv.setdefault(aid, []).append(
+                (int(r_day), int(r_seq), kind, rng_json, int(sev))
+            )
+
+    # Index advisories that are ACTIVE (not withdrawn) at the end of (as_of, max_seq).
+    # (eco, pkg) -> list of (aid, end_ranges, end_sev, eff_exp_day)
+    active_by_ep: dict[tuple[str, str], list[tuple[str, Any, int, int | None]]] = {}
+    for aid, rlist in revs_by_adv.items():
+        last_r = rlist[-1]
+        if last_r[2] == "withdraw":
+            continue
+        eco, pkg, eff_exp = adv_meta[aid]
+        end_ranges = parse_stored_ranges(eco, last_r[3])
+        active_by_ep.setdefault((eco, pkg), []).append((aid, end_ranges, last_r[4], eff_exp))
+
+    if not active_by_ep:
+        return result
+
+    pv_cache: dict[tuple[str, str], ParsedVersion] = {}
+
+    def _get_pv(eco: str, text: str) -> ParsedVersion:
+        k = (eco, text)
+        pv = pv_cache.get(k)
+        if pv is None:
+            pv = parse_version(eco, text)
+            pv_cache[k] = pv
+        return pv
+
+    # 5. For each deployment, match running_end against active_by_ep and replay ONLY open pairs.
+    for dep_id, running_end in running_end_by_dep.items():
+        matching: list[tuple[str, str, str, int, int | None, str]] = []
+        replay_eps: set[tuple[str, str]] = set()
+        for (eco, pkg), (ver_str, _ck) in running_end.items():
+            cands = active_by_ep.get((eco, pkg))
+            if not cands:
+                continue
+            pv = _get_pv(eco, ver_str)
+            for aid, end_ranges, end_sev, eff_exp in cands:
+                if version_in_ranges(eco, pv, end_ranges):
+                    matching.append((aid, eco, pkg, end_sev, eff_exp, ver_str))
+                    replay_eps.add((eco, pkg))
+
+        if not matching:
+            continue
+
+        # Build scan change-points for replay_eps across scans_by_dep[dep_id].
+        scan_events: dict[tuple[str, str], list[tuple[int, int, ParsedVersion | None]]] = {
+            ep: [] for ep in replay_eps
+        }
+        last_ck: dict[tuple[str, str], str | None] = {ep: None for ep in replay_eps}
+        for s_day, s_seq, pkgs_json in scans_by_dep[dep_id]:
+            present: dict[tuple[str, str], tuple[str, str]] = {}
+            for p in json.loads(pkgs_json):
+                ep = (p[0], p[1])
+                if ep in replay_eps:
+                    present[ep] = (p[2], p[3])
+            for ep in replay_eps:
+                item = present.get(ep)
+                ck = None if item is None else item[1]
+                if ck != last_ck[ep]:
+                    last_ck[ep] = ck
+                    pv = None if item is None else _get_pv(ep[0], item[0])
+                    scan_events[ep].append((s_day, s_seq, pv))
+
+        matching.sort(key=lambda t: t[0])
+        dep_out: list[tuple[str, str, str, int, int, int | None, str]] = []
+        for aid, eco, pkg, end_sev, eff_exp, ver_str in matching:
+            s_list = scan_events[(eco, pkg)]
+            r_list = revs_by_adv[aid]
+            si = ri = 0
+            ns = len(s_list)
+            nr = len(r_list)
+            running_ver: ParsedVersion | None = None
+            active_ranges = None
+            is_exposed = False
+            open_day = 0
+
+            while si < ns or ri < nr:
+                if ri >= nr or (
+                    si < ns
+                    and (s_list[si][0], s_list[si][1]) < (r_list[ri][0], r_list[ri][1])
+                ):
+                    ev_day, _ev_seq, running_ver = s_list[si]
+                    si += 1
+                else:
+                    ev_day, _ev_seq, kind, rng_json, _sev = r_list[ri]
+                    ri += 1
+                    active_ranges = (
+                        None if kind == "withdraw" else parse_stored_ranges(eco, rng_json)
+                    )
+
+                now_exposed = (
+                    running_ver is not None
+                    and active_ranges is not None
+                    and version_in_ranges(eco, running_ver, active_ranges)
+                )
+                if not is_exposed and now_exposed:
+                    is_exposed = True
+                    open_day = ev_day
+                elif is_exposed and not now_exposed:
+                    is_exposed = False
+
+            assert is_exposed, f"invariant violation replaying ({dep_id}, {aid})"
+            dep_out.append((aid, eco, pkg, open_day, end_sev, eff_exp, ver_str))
+
+        result[dep_id] = dep_out
+
+    return result
+
+
+def summary_as_of(
+    conn: sqlite3.Connection, d: int, max_seq: int | None = None
+) -> dict[str, int]:
+    """Counts and risk of exposures open at `(d, max_seq)` with dynamic Rule-5 fix_by & acceptances."""
     cur = conn.cursor()
     cur.row_factory = None
     sla_sql = (
@@ -226,9 +563,57 @@ def summary_as_of(conn: sqlite3.Connection, d: int) -> dict[str, int]:
         "WHEN ar.severity >= 40 THEN 90 "
         "ELSE 180 END"
     )
-    # 0 <= l.opened_day <= d <= MAX_INT64, so (d - l.opened_day) never overflows int64
-    # and (d - l.opened_day) > sla is exact for d > l.opened_day + sla even near MAX_INT64.
     overdue_sql = f"(? - l.opened_day) > ({sla_sql})"
+
+    dirty_deps: set[str] = (
+        dirty_deployments_for_known(conn, d, max_seq) if max_seq is not None else set()
+    )
+
+    rev_seq_sql = "" if max_seq is None else " AND seq <= ?"
+    acc_seq_sql = "" if max_seq is None else " AND ac.seq <= ?"
+    exp_seq_sql = (
+        ""
+        if max_seq is None
+        else " AND a.exploited_seq IS NOT NULL AND a.exploited_seq <= ?"
+    )
+    acc_exists_sql = (
+        f"EXISTS (SELECT 1 FROM acceptances ac "
+        f"WHERE ac.deployment_id = l.deployment_id "
+        f"AND ac.advisory_id = l.advisory_id "
+        f"AND ac.from_day <= ? AND ac.until_day >= ?{acc_seq_sql})"
+    )
+
+    dirty_excl_sql = ""
+    dirty_list = sorted(dirty_deps)
+    if dirty_list:
+        placeholders = ",".join("?" for _ in dirty_list)
+        dirty_excl_sql = f" AND l.deployment_id NOT IN ({placeholders})"
+
+    params: list[Any] = [d]
+    if max_seq is not None:
+        params.append(max_seq)
+    # overdue count: acc_exists + overdue_sql
+    params.extend([d, d])
+    if max_seq is not None:
+        params.append(max_seq)
+    params.append(d)
+    # exploited count
+    params.append(d)
+    if max_seq is not None:
+        params.append(max_seq)
+    # risk: acc_exists + exploited + overdue_sql
+    params.extend([d, d])
+    if max_seq is not None:
+        params.append(max_seq)
+    params.append(d)
+    if max_seq is not None:
+        params.append(max_seq)
+    params.append(d)
+    # WHERE l.opened_day <= d AND (l.closed_day IS NULL OR l.closed_day > d)
+    params.extend([d, d])
+    if dirty_list:
+        params.extend(dirty_list)
+
     rows = cur.execute(
         f"""
         WITH adv_at_d AS (
@@ -240,45 +625,63 @@ def summary_as_of(conn: sqlite3.Connection, d: int) -> dict[str, int]:
                            ORDER BY day DESC, seq DESC, id DESC
                        ) AS rn
                 FROM advisory_revisions
-                WHERE day <= ?
+                WHERE day <= ?{rev_seq_sql}
             )
             WHERE rn = 1
         )
         SELECT
             l.deployment_id,
             COUNT(*),
-            COALESCE(SUM(CASE WHEN {overdue_sql} THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN NOT ({acc_exists_sql}) AND {overdue_sql} THEN 1 ELSE 0 END), 0),
             COALESCE(SUM(CASE WHEN a.exploited_day IS NOT NULL
-                              AND a.exploited_day <= ? THEN 1 ELSE 0 END), 0),
+                              AND a.exploited_day <= ?{exp_seq_sql} THEN 1 ELSE 0 END), 0),
             COALESCE(SUM(
-                ar.severity
-                * (CASE WHEN a.exploited_day IS NOT NULL AND a.exploited_day <= ?
-                        THEN 10 ELSE 1 END)
-                * (CASE WHEN {overdue_sql} THEN 5 ELSE 1 END)
+                CASE WHEN ({acc_exists_sql}) THEN 0 ELSE
+                    ar.severity
+                    * (CASE WHEN a.exploited_day IS NOT NULL AND a.exploited_day <= ?{exp_seq_sql}
+                            THEN 10 ELSE 1 END)
+                    * (CASE WHEN {overdue_sql} THEN 5 ELSE 1 END)
+                END
             ), 0)
         FROM exposure_log l
         JOIN advisories a ON a.advisory_id = l.advisory_id
         JOIN adv_at_d ar ON ar.advisory_id = l.advisory_id
-        WHERE l.opened_day <= ? AND (l.closed_day IS NULL OR l.closed_day > ?)
+        WHERE l.opened_day <= ? AND (l.closed_day IS NULL OR l.closed_day > ?){dirty_excl_sql}
         GROUP BY l.deployment_id
         """,
-        (d, d, d, d, d, d, d),
+        params,
     ).fetchall()
-    if not rows:
-        return {
-            "day": d,
-            "open_exposures": 0,
-            "overdue": 0,
-            "exploited_open": 0,
-            "risk": 0,
-        }
-    crit = criticality_map_at(conn, d)
+
+    crit = criticality_map_at(conn, d, max_seq=max_seq) if (rows or dirty_list) else {}
     open_n = overdue = exploited = risk = 0
     for dep_id, n, ov, ex, wt in rows:
         open_n += int(n)
         overdue += int(ov)
         exploited += int(ex)
         risk += crit[dep_id] * int(wt)
+
+    if dirty_list:
+        assert max_seq is not None
+        replayed = replay_deployments_at_known(conn, dirty_list, d, max_seq)
+        acc_map = accepted_until_map(conn, d, max_seq=max_seq, deployment_ids=dirty_list)
+        for dep_id in dirty_list:
+            exps = replayed.get(dep_id)
+            if not exps:
+                continue
+            c = crit[dep_id]
+            for aid, _eco, _pkg, opened_day, sev, eff_exp, _ver in exps:
+                open_n += 1
+                is_exp = eff_exp is not None and eff_exp <= d
+                if is_exp:
+                    exploited += 1
+                is_acc = (dep_id, aid) in acc_map
+                if not is_acc:
+                    fix_by = opened_day + sla_days_for_severity(sev)
+                    is_ov = d > fix_by
+                    if is_ov:
+                        overdue += 1
+                    risk += c * sev * (10 if is_exp else 1) * (5 if is_ov else 1)
+
     return {
         "day": d,
         "open_exposures": open_n,

@@ -26,11 +26,13 @@ from .state_transfer import (
 from .store import Caller, ExposureStore, rebuild_history_from_current_state
 from .validation import (
     canonical_json,
-    collect_as_of_only,
     parse_as_of_values,
+    parse_deployment_query,
     parse_exposures_query,
     parse_json_object,
+    parse_known_values,
     parse_stored_ranges,
+    parse_summary_query,
     reject_extra_keys,
     require_exact_keys,
     require_keys_with_optional,
@@ -75,6 +77,7 @@ CHANGES_ALLOWED_KEYS = {"day", "criticality", "windows"}
 YANKS_REQUIRED_KEYS = {"package", "version", "day"}
 YANKS_OPTIONAL_KEYS = {"ecosystem"}
 FREEZES_REQUIRED_KEYS = {"deployment_id", "from", "until", "day"}
+ACCEPTANCES_REQUIRED_KEYS = {"deployment_id", "advisory_id", "until", "day"}
 PLANS_REQUIRED_KEYS = {"day", "slots"}
 
 LATE_SCAN_WINDOW_DAYS = 14
@@ -197,6 +200,7 @@ class ExposureService:
 
         with self.store.write_transaction() as conn:
             conn.execute("DELETE FROM plans")
+            conn.execute("DELETE FROM acceptances")
             conn.execute("DELETE FROM freezes")
             conn.execute("DELETE FROM exposure_log")
             conn.execute("DELETE FROM deployment_scans")
@@ -605,6 +609,27 @@ class ExposureService:
         min_day = self.store.get_min_as_of_day(conn)
         as_of = parse_as_of_values(values, highest, min_day)
         return None if as_of == highest else as_of
+
+    def _resolve_as_of_and_known(
+        self,
+        conn: sqlite3.Connection,
+        as_of_values: list[str] | None,
+        known_values: list[str] | None,
+    ) -> tuple[int | None, int | None]:
+        """Validate `as_of` then `known`; return (as_of_or_None, max_seq_or_None)."""
+        if as_of_values is None:
+            if known_values is not None:
+                raise validation_failed("Query parameter 'known' requires 'as_of'")
+            return None, None
+        highest, min_as_of, min_known, _min_scan, _next_seq = self.store.get_meta(conn)
+        as_of = parse_as_of_values(as_of_values, highest, min_as_of)
+        if known_values is None:
+            return (None if as_of == highest else as_of), None
+        known = parse_known_values(known_values, as_of, highest, min_known)
+        max_seq = history.resolve_known_max_seq(conn, known)
+        if max_seq is None:
+            return (None if as_of == highest else as_of), None
+        return as_of, max_seq
 
     @staticmethod
     def _serialize_advisory(row: sqlite3.Row) -> dict[str, Any]:
@@ -1291,6 +1316,83 @@ class ExposureService:
             execute_domain=_domain,
         )
 
+    # --- POST /acceptances (Stage 4 accepted risk) ---
+
+    def handle_post_acceptances(
+        self,
+        *,
+        path: str,
+        auth_headers: list[str] | None,
+        idempotency_headers: list[str] | None,
+        raw_body: bytes,
+    ) -> HttpResponse:
+        def _validate(
+            obj: dict[str, Any],
+        ) -> tuple[int, tuple[str, str, int, int]]:
+            require_exact_keys(
+                obj, ACCEPTANCES_REQUIRED_KEYS, context="acceptances body"
+            )
+            deployment_id = validate_id(obj["deployment_id"], "deployment_id")
+            advisory_id = validate_id(obj["advisory_id"], "advisory_id")
+            day = validate_day(obj["day"], "day")
+            until = validate_day(obj["until"], "until")
+            if until < day:
+                raise validation_failed("Field 'until' must be at least 'day'")
+            return day, (deployment_id, advisory_id, day, until)
+
+        def _domain(
+            conn: sqlite3.Connection,
+            caller: Caller,
+            _path_ctx: Any,
+            data: tuple[str, str, int, int],
+            seq: int,
+            _highest_day: int,
+        ) -> tuple[int, dict[str, Any]]:
+            deployment_id, advisory_id, day, until = data
+            dep = conn.execute(
+                "SELECT team_id FROM deployments WHERE deployment_id = ?",
+                (deployment_id,),
+            ).fetchone()
+            if dep is None:
+                raise not_found(f"Unknown deployment_id '{deployment_id}'")
+            if caller.role == "team" and dep["team_id"] != caller.team_id:
+                raise not_found(f"Unknown deployment_id '{deployment_id}'")
+            exposed = conn.execute(
+                "SELECT 1 FROM exposures WHERE deployment_id = ? AND advisory_id = ?",
+                (deployment_id, advisory_id),
+            ).fetchone()
+            if exposed is None:
+                raise conflict(
+                    "not_exposed",
+                    f"Deployment '{deployment_id}' has no open exposure to '{advisory_id}'",
+                )
+            conn.execute(
+                "INSERT INTO acceptances "
+                "(deployment_id, advisory_id, from_day, until_day, seq) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (deployment_id, advisory_id, day, until, seq),
+            )
+            return 201, {
+                "acceptance": {
+                    "deployment_id": deployment_id,
+                    "advisory_id": advisory_id,
+                    "from": day,
+                    "until": until,
+                }
+            }
+
+        return self.execute_mutating(
+            method="POST",
+            path=path,
+            auth_headers=auth_headers,
+            idempotency_headers=idempotency_headers,
+            raw_body=raw_body,
+            allowed_roles={"team", "ops"},
+            resolve_path_ids=None,
+            validate_body=_validate,
+            execute_domain=_domain,
+        )
+
     # --- POST /plans ---
 
     def handle_post_plans(
@@ -1568,7 +1670,7 @@ class ExposureService:
                 raise not_found(f"Unknown deployment_id '{deployment_id}'")
             if caller.role == "team" and dep["team_id"] != caller.team_id:
                 raise not_found(f"Unknown deployment_id '{deployment_id}'")
-            as_of = self._resolve_as_of(conn, collect_as_of_only(raw_query))
+            as_of = self._resolve_as_of(conn, parse_deployment_query(raw_query))
             if as_of is None:
                 payload = self._serialize_deployment(conn, deployment_id)
             else:
@@ -1670,7 +1772,7 @@ class ExposureService:
             execute_domain=_domain,
         )
 
-    # --- GET /exposures (§9 + Stage 2/3/4 dynamic fix_by & accepted_until) ---
+    # --- GET /exposures (§9 + Stage 2/3/4 dynamic fix_by, acceptances, bitemporal known) ---
 
     def handle_get_exposures(
         self,
@@ -1685,6 +1787,7 @@ class ExposureService:
                 limit,
                 after_cursor,
                 as_of_values,
+                known_values,
             ) = parse_exposures_query(raw_query)
 
             if dep_filter is not None:
@@ -1697,7 +1800,9 @@ class ExposureService:
                 if caller.role == "team" and dep["team_id"] != caller.team_id:
                     raise not_found(f"Unknown deployment_id '{dep_filter}'")
 
-            as_of = self._resolve_as_of(conn, as_of_values)
+            as_of, max_seq = self._resolve_as_of_and_known(
+                conn, as_of_values, known_values
+            )
 
             where_clauses: list[str] = []
             params: list[Any] = []
@@ -1721,12 +1826,16 @@ class ExposureService:
                 )
                 params.extend([after_cursor[0], after_cursor[0], after_cursor[1]])
 
-            where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-            params.append(limit + 1)
-
             cur = conn.cursor()
             cur.row_factory = None
+            highest_day = self.store.get_highest_accepted_day(conn)
+            day_view = highest_day if as_of is None else as_of
+
             if as_of is None:
+                where_sql = (
+                    f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+                )
+                params.append(limit + 1)
                 rows = cur.execute(
                     f"""
                     SELECT
@@ -1751,32 +1860,13 @@ class ExposureService:
                     """,
                     params,
                 ).fetchall()
-            else:
-                rows = cur.execute(
-                    f"""
-                    SELECT
-                        e.deployment_id,
-                        e.advisory_id,
-                        e.ecosystem,
-                        e.package,
-                        e.opened_day,
-                        a.exploited_day
-                    FROM exposure_log e
-                    JOIN deployments d ON d.deployment_id = e.deployment_id
-                    JOIN advisories a ON a.advisory_id = e.advisory_id
-                    {where_sql}
-                    ORDER BY e.deployment_id ASC, e.advisory_id ASC
-                    LIMIT ?
-                    """,
-                    params,
-                ).fetchall()
 
-            has_more = len(rows) > limit
-            page = rows[:limit]
-            highest_day = self.store.get_highest_accepted_day(conn)
-            day_view = highest_day if as_of is None else as_of
-
-            if as_of is None:
+                has_more = len(rows) > limit
+                page = rows[:limit]
+                dep_ids = sorted({r[0] for r in page})
+                acc_map = history.accepted_until_map(
+                    conn, day_view, deployment_ids=dep_ids
+                )
                 has_req = (
                     bool(page)
                     and cur.execute(
@@ -1789,6 +1879,7 @@ class ExposureService:
                     for dep_id, adv_id, eco, pkg, oday, sev, eday, ver in page:
                         opened_day = int(oday)
                         fix_by = opened_day + sla_days_for_severity(int(sev))
+                        acc_until = acc_map.get((dep_id, adv_id))
                         exposures.append(
                             {
                                 "deployment_id": dep_id,
@@ -1800,15 +1891,14 @@ class ExposureService:
                                 "opened_day": opened_day,
                                 "fix_by": fix_by,
                                 "exploited": eday is not None and int(eday) <= day_view,
-                                "overdue": day_view > fix_by,
-                                "accepted_until": None,
+                                "overdue": (day_view > fix_by) and (acc_until is None),
+                                "accepted_until": acc_until,
                             }
                         )
                     return HttpResponse.json(
                         200, {"exposures": exposures, "has_more": has_more}
                     )
 
-                dep_ids = sorted({r[0] for r in page})
                 _running_by_dep, via_by_dep = history.via_for_deployments(
                     conn, dep_ids, None
                 )
@@ -1816,6 +1906,7 @@ class ExposureService:
                 for dep_id, adv_id, eco, pkg, oday, sev, eday, ver in page:
                     opened_day = int(oday)
                     fix_by = opened_day + sla_days_for_severity(int(sev))
+                    acc_until = acc_map.get((dep_id, adv_id))
                     exposures.append(
                         {
                             "deployment_id": dep_id,
@@ -1827,28 +1918,128 @@ class ExposureService:
                             "opened_day": opened_day,
                             "fix_by": fix_by,
                             "exploited": eday is not None and int(eday) <= day_view,
-                            "overdue": day_view > fix_by,
-                            "accepted_until": None,
+                            "overdue": (day_view > fix_by) and (acc_until is None),
+                            "accepted_until": acc_until,
                         }
                     )
                 return HttpResponse.json(
                     200, {"exposures": exposures, "has_more": has_more}
                 )
 
+            # Historical (`as_of`) or bitemporal (`as_of` + `known` -> `max_seq`) path.
+            dirty_deps_filtered: list[str] = []
+            if max_seq is not None:
+                raw_dirty = history.dirty_deployments_for_known(conn, as_of, max_seq)
+                if raw_dirty:
+                    if dep_filter is not None:
+                        cand_dirty = [dep_filter] if dep_filter in raw_dirty else []
+                    elif caller.role == "team":
+                        team_deps = {
+                            r[0]
+                            for r in cur.execute(
+                                "SELECT deployment_id FROM deployments WHERE team_id = ?",
+                                (caller.team_id,),
+                            ).fetchall()
+                        }
+                        cand_dirty = sorted(raw_dirty & team_deps)
+                    else:
+                        cand_dirty = sorted(raw_dirty)
+                    if after_cursor is not None:
+                        cand_dirty = [d for d in cand_dirty if d >= after_cursor[0]]
+                    dirty_deps_filtered = cand_dirty
+
+            if dirty_deps_filtered:
+                placeholders = ",".join("?" for _ in dirty_deps_filtered)
+                where_clauses.append(f"e.deployment_id NOT IN ({placeholders})")
+                params.extend(dirty_deps_filtered)
+
+            where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+            params.append(limit + 1)
+
+            clean_rows = cur.execute(
+                f"""
+                SELECT
+                    e.deployment_id,
+                    e.advisory_id,
+                    e.ecosystem,
+                    e.package,
+                    e.opened_day,
+                    a.exploited_day,
+                    a.exploited_seq
+                FROM exposure_log e
+                JOIN deployments d ON d.deployment_id = e.deployment_id
+                JOIN advisories a ON a.advisory_id = e.advisory_id
+                {where_sql}
+                ORDER BY e.deployment_id ASC, e.advisory_id ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+
+            # Unified tuples: (dep_id, adv_id, eco, pkg, opened_day, sev_or_None, eff_exp_day)
+            merged: list[tuple[str, str, str, str, int, int | None, int | None]] = []
+            for dep_id, adv_id, eco, pkg, oday, eday, eseq in clean_rows:
+                if max_seq is None:
+                    eff_exp = None if eday is None else int(eday)
+                else:
+                    eff_exp = (
+                        int(eday)
+                        if (
+                            eday is not None
+                            and eseq is not None
+                            and int(eseq) <= max_seq
+                        )
+                        else None
+                    )
+                merged.append((dep_id, adv_id, eco, pkg, int(oday), None, eff_exp))
+
+            if dirty_deps_filtered:
+                assert max_seq is not None
+                # Prune dirty deployments strictly beyond the (limit+1)-th clean row.
+                if len(clean_rows) > limit:
+                    cutoff_dep = clean_rows[limit][0]
+                    dirty_to_replay = [d for d in dirty_deps_filtered if d <= cutoff_dep]
+                else:
+                    dirty_to_replay = dirty_deps_filtered
+                if dirty_to_replay:
+                    replayed = history.replay_deployments_at_known(
+                        conn, dirty_to_replay, as_of, max_seq, eco_filter=eco_filter
+                    )
+                    for dep_id in dirty_to_replay:
+                        for adv_id, eco, pkg, oday, sev, eff_exp, _ver in replayed.get(
+                            dep_id, ()
+                        ):
+                            if after_cursor is not None and not (
+                                (dep_id, adv_id) > after_cursor
+                            ):
+                                continue
+                            merged.append(
+                                (dep_id, adv_id, eco, pkg, oday, sev, eff_exp)
+                            )
+                    merged.sort(key=lambda t: (t[0], t[1]))
+
+            has_more = len(merged) > limit
+            page = merged[:limit]
             dep_ids = sorted({r[0] for r in page})
-            adv_ids = sorted({r[1] for r in page})
+            clean_adv_ids = sorted({r[1] for r in page if r[5] is None})
             running_by_dep, via_by_dep = history.via_for_deployments(
-                conn, dep_ids, as_of
+                conn, dep_ids, as_of, max_seq=max_seq
             )
-            sev_by_adv = history.advisory_severity_at_batch(conn, adv_ids, as_of)
+            sev_by_adv = history.advisory_severity_at_batch(
+                conn, clean_adv_ids, as_of, max_seq=max_seq
+            )
+            acc_map = history.accepted_until_map(
+                conn, as_of, max_seq=max_seq, deployment_ids=dep_ids
+            )
             exposures = []
-            for dep_id, adv_id, eco, pkg, oday, eday in page:
+            for dep_id, adv_id, eco, pkg, opened_day, sev_pre, eff_exp in page:
                 key = (eco, pkg)
                 running = running_by_dep[dep_id]
                 version = running[key][0] if key in running else ""
                 via = via_by_dep[dep_id].get(key, [])
-                opened_day = int(oday)
-                fix_by = opened_day + sla_days_for_severity(sev_by_adv[adv_id])
+                sev = sev_pre if sev_pre is not None else sev_by_adv[adv_id]
+                fix_by = opened_day + sla_days_for_severity(sev)
+                acc_until = acc_map.get((dep_id, adv_id))
                 exposures.append(
                     {
                         "deployment_id": dep_id,
@@ -1859,9 +2050,9 @@ class ExposureService:
                         "via": via,
                         "opened_day": opened_day,
                         "fix_by": fix_by,
-                        "exploited": eday is not None and int(eday) <= day_view,
-                        "overdue": day_view > fix_by,
-                        "accepted_until": None,
+                        "exploited": eff_exp is not None and eff_exp <= day_view,
+                        "overdue": (day_view > fix_by) and (acc_until is None),
+                        "accepted_until": acc_until,
                     }
                 )
             return HttpResponse.json(
@@ -1874,7 +2065,7 @@ class ExposureService:
             handler=_run,
         )
 
-    # --- GET /summary (§11 + Stage 4 dynamic fix_by, exact integer aggregation) ---
+    # --- GET /summary (§11 + Stage 4 dynamic fix_by, acceptances, bitemporal known) ---
 
     def handle_get_summary(
         self,
@@ -1883,9 +2074,14 @@ class ExposureService:
         raw_query: str = "",
     ) -> HttpResponse:
         def _run(conn: sqlite3.Connection, _caller: Caller) -> HttpResponse:
-            as_of = self._resolve_as_of(conn, collect_as_of_only(raw_query))
+            as_of_values, known_values = parse_summary_query(raw_query)
+            as_of, max_seq = self._resolve_as_of_and_known(
+                conn, as_of_values, known_values
+            )
             if as_of is not None:
-                return HttpResponse.json(200, history.summary_as_of(conn, as_of))
+                return HttpResponse.json(
+                    200, history.summary_as_of(conn, as_of, max_seq=max_seq)
+                )
             d = self.store.get_highest_accepted_day(conn)
             sla_sql = (
                 "CASE WHEN a.severity >= 90 THEN 7 "
@@ -1894,6 +2090,12 @@ class ExposureService:
                 "ELSE 180 END"
             )
             overdue_sql = f"(? - e.opened_day) > ({sla_sql})"
+            acc_exists_sql = (
+                "EXISTS (SELECT 1 FROM acceptances ac "
+                "WHERE ac.deployment_id = e.deployment_id "
+                "AND ac.advisory_id = e.advisory_id "
+                "AND ac.from_day <= ? AND ac.until_day >= ?)"
+            )
             cur = conn.cursor()
             cur.row_factory = None
             rows = cur.execute(
@@ -1901,23 +2103,25 @@ class ExposureService:
                 SELECT
                     d.criticality,
                     COUNT(*),
-                    COALESCE(SUM(CASE WHEN {overdue_sql} THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN NOT ({acc_exists_sql}) AND {overdue_sql} THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(
                         CASE WHEN a.exploited_day IS NOT NULL AND a.exploited_day <= ?
                              THEN 1 ELSE 0 END
                     ), 0),
                     COALESCE(SUM(
-                        a.severity
-                        * (CASE WHEN a.exploited_day IS NOT NULL AND a.exploited_day <= ?
-                                THEN 10 ELSE 1 END)
-                        * (CASE WHEN {overdue_sql} THEN 5 ELSE 1 END)
+                        CASE WHEN ({acc_exists_sql}) THEN 0 ELSE
+                            a.severity
+                            * (CASE WHEN a.exploited_day IS NOT NULL AND a.exploited_day <= ?
+                                    THEN 10 ELSE 1 END)
+                            * (CASE WHEN {overdue_sql} THEN 5 ELSE 1 END)
+                        END
                     ), 0)
                 FROM exposures e
                 JOIN deployments d ON d.deployment_id = e.deployment_id
                 JOIN advisories a ON a.advisory_id = e.advisory_id
                 GROUP BY e.deployment_id
                 """,
-                (d, d, d, d),
+                (d, d, d, d, d, d, d, d),
             ).fetchall()
 
             open_n = overdue = exploited = risk = 0

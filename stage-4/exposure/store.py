@@ -144,6 +144,21 @@ CREATE TABLE IF NOT EXISTS freezes (
 CREATE INDEX IF NOT EXISTS idx_freezes_deployment
     ON freezes (deployment_id);
 
+CREATE TABLE IF NOT EXISTS acceptances (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deployment_id TEXT NOT NULL REFERENCES deployments(deployment_id),
+    advisory_id TEXT NOT NULL REFERENCES advisories(advisory_id),
+    from_day INTEGER NOT NULL,
+    until_day INTEGER NOT NULL,
+    seq INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_acceptances_pair
+    ON acceptances (deployment_id, advisory_id, from_day, until_day, seq);
+
+CREATE INDEX IF NOT EXISTS idx_acceptances_days
+    ON acceptances (from_day, until_day, seq, deployment_id, advisory_id);
+
 CREATE TABLE IF NOT EXISTS plans (
     day INTEGER PRIMARY KEY,
     slots INTEGER NOT NULL CHECK (slots BETWEEN 0 AND 1000),
