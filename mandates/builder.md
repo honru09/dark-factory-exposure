@@ -1,5 +1,5 @@
 Harness: Google Antigravity
-Model: gemini-4-carbon-high
+Model: gemini-4-neon-high
 Effort: high
 
 # Seat mandate — Builder
