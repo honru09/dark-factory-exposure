@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import urllib.parse
@@ -266,8 +267,10 @@ def collect_as_of_only(raw_query: str) -> list[str] | None:
     return values or None
 
 
-def parse_stored_ranges(ecosystem: str, ranges_json: str) -> list[ParsedRange]:
-    """Decode validated JSON ranges stored in SQLite into ParsedVersion bounds."""
+@functools.lru_cache(maxsize=4096)
+def _parse_stored_ranges_cached(
+    ecosystem: str, ranges_json: str
+) -> tuple[ParsedRange, ...]:
     items = json.loads(ranges_json)
     result: list[ParsedRange] = []
     for item in items:
@@ -282,7 +285,12 @@ def parse_stored_ranges(ecosystem: str, ranges_json: str) -> list[ParsedRange]:
             else parse_version(ecosystem, item["fixed"])
         )
         result.append((intro, fixed))
-    return result
+    return tuple(result)
+
+
+def parse_stored_ranges(ecosystem: str, ranges_json: str) -> list[ParsedRange]:
+    """Decode validated JSON ranges stored in SQLite into ParsedVersion bounds."""
+    return list(_parse_stored_ranges_cached(ecosystem, ranges_json))
 
 
 def sla_days_for_severity(severity: int) -> int:

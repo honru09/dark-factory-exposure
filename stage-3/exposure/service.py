@@ -273,9 +273,27 @@ class ExposureService:
         ],
     ) -> HttpResponse:
         """Run exact §4 check order inside a serialized write transaction."""
+        # Step 1 syntax check (401 if missing/malformed header) needs no DB lock.
+        token = _extract_bearer_token(auth_headers)
+
+        # Pre-run Step 4 pure-Python parsing/validation outside _write_lock to minimize
+        # lock hold time under concurrency, deferring any ApiError until Step 4 so
+        # exact §4 precedence (401 -> 403 -> 404 -> 422 -> 409) is preserved.
+        pre_err: ApiError | None = None
+        idem_key = ""
+        day = 0
+        validated: Any = None
+        canon_body = ""
+        try:
+            idem_key = validate_idempotency_key(idempotency_headers)
+            raw_obj = parse_json_object(raw_body)
+            day, validated = validate_body(raw_obj)
+            canon_body = canonical_json(raw_obj)
+        except ApiError as err:
+            pre_err = err
+
         with self.store.write_transaction() as conn:
             # 1. Bearer token -> 401 unauthenticated
-            token = _extract_bearer_token(auth_headers)
             caller = self.store.get_caller_by_token(conn, token)
             if caller is None:
                 raise unauthenticated()
@@ -290,10 +308,8 @@ class ExposureService:
             )
 
             # 4. Idempotency-Key header & strict body validation -> 422 validation_failed
-            idem_key = validate_idempotency_key(idempotency_headers)
-            raw_obj = parse_json_object(raw_body)
-            day, validated = validate_body(raw_obj)
-            canon_body = canonical_json(raw_obj)
+            if pre_err is not None:
+                raise pre_err
 
             # 5. Repeated Idempotency-Key -> replay or 409 idempotency_key_reuse
             existing = self.store.get_idempotency_record(conn, caller.caller_id, idem_key)
@@ -1371,8 +1387,10 @@ class ExposureService:
             where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
             params.append(limit + 1)
 
+            cur = conn.cursor()
+            cur.row_factory = None
             if as_of is None:
-                rows = conn.execute(
+                rows = cur.execute(
                     f"""
                     SELECT
                         e.deployment_id,
@@ -1381,10 +1399,15 @@ class ExposureService:
                         e.package,
                         e.opened_day,
                         e.fix_by,
-                        a.exploited_day
+                        a.exploited_day,
+                        dp.version
                     FROM exposures e
                     JOIN deployments d ON d.deployment_id = e.deployment_id
                     JOIN advisories a ON a.advisory_id = e.advisory_id
+                    JOIN deployment_packages dp
+                      ON dp.deployment_id = e.deployment_id
+                     AND dp.ecosystem = e.ecosystem
+                     AND dp.package = e.package
                     {where_sql}
                     ORDER BY e.deployment_id ASC, e.advisory_id ASC
                     LIMIT ?
@@ -1392,7 +1415,7 @@ class ExposureService:
                     params,
                 ).fetchall()
             else:
-                rows = conn.execute(
+                rows = cur.execute(
                     f"""
                     SELECT
                         e.deployment_id,
@@ -1417,17 +1440,86 @@ class ExposureService:
             highest_day = self.store.get_highest_accepted_day(conn)
             day_view = highest_day if as_of is None else as_of
 
-            dep_ids = sorted({r["deployment_id"] for r in page})
+            if as_of is None:
+                has_req = (
+                    bool(page)
+                    and cur.execute(
+                        "SELECT 1 FROM releases WHERE requires_json != '[]' LIMIT 1"
+                    ).fetchone()
+                    is not None
+                )
+                if not has_req:
+                    exposures = []
+                    for dep_id, adv_id, eco, pkg, oday, fby_raw, eday, ver in page:
+                        fix_by = int(fby_raw)
+                        exposures.append(
+                            {
+                                "deployment_id": dep_id,
+                                "advisory_id": adv_id,
+                                "ecosystem": eco,
+                                "package": pkg,
+                                "version": ver,
+                                "via": [pkg],
+                                "opened_day": int(oday),
+                                "fix_by": fix_by,
+                                "exploited": eday is not None and int(eday) <= day_view,
+                                "overdue": day_view > fix_by,
+                            }
+                        )
+                    return HttpResponse.json(
+                        200, {"exposures": exposures, "has_more": has_more}
+                    )
+
+                dep_ids = sorted({r[0] for r in page})
+                _running_by_dep, via_by_dep = history.via_for_deployments(
+                    conn, dep_ids, None
+                )
+                exposures = []
+                for dep_id, adv_id, eco, pkg, oday, fby_raw, eday, ver in page:
+                    fix_by = int(fby_raw)
+                    exposures.append(
+                        {
+                            "deployment_id": dep_id,
+                            "advisory_id": adv_id,
+                            "ecosystem": eco,
+                            "package": pkg,
+                            "version": ver,
+                            "via": via_by_dep[dep_id].get((eco, pkg), []),
+                            "opened_day": int(oday),
+                            "fix_by": fix_by,
+                            "exploited": eday is not None and int(eday) <= day_view,
+                            "overdue": day_view > fix_by,
+                        }
+                    )
+                return HttpResponse.json(
+                    200, {"exposures": exposures, "has_more": has_more}
+                )
+
+            dep_ids = sorted({r[0] for r in page})
             running_by_dep, via_by_dep = history.via_for_deployments(
                 conn, dep_ids, as_of
             )
             exposures = []
-            for r in page:
-                key = (r["ecosystem"], r["package"])
-                running = running_by_dep[r["deployment_id"]]
+            for dep_id, adv_id, eco, pkg, oday, fby_raw, eday in page:
+                key = (eco, pkg)
+                running = running_by_dep[dep_id]
                 version = running[key][0] if key in running else ""
-                via = via_by_dep[r["deployment_id"]].get(key, [])
-                exposures.append(history.exposure_dict(r, version, via, day_view))
+                via = via_by_dep[dep_id].get(key, [])
+                fix_by = int(fby_raw)
+                exposures.append(
+                    {
+                        "deployment_id": dep_id,
+                        "advisory_id": adv_id,
+                        "ecosystem": eco,
+                        "package": pkg,
+                        "version": version,
+                        "via": via,
+                        "opened_day": int(oday),
+                        "fix_by": fix_by,
+                        "exploited": eday is not None and int(eday) <= day_view,
+                        "overdue": day_view > fix_by,
+                    }
+                )
             return HttpResponse.json(
                 200, {"exposures": exposures, "has_more": has_more}
             )

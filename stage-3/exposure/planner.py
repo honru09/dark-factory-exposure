@@ -1241,12 +1241,13 @@ def compute_plan(
             return []
 
         exp_rows = conn.execute(
-            "SELECT deployment_id, advisory_id, ecosystem, package, CAST(fix_by AS INTEGER) FROM exposures"
+            "SELECT deployment_id, advisory_id, ecosystem, package, fix_by FROM exposures"
         ).fetchall()
         open_by_de: dict[tuple[str, str], dict[str, list[tuple[str, int]]]] = {}
-        for dep_id, adv_id, eco, pkg, fix_by in exp_rows:
+        for dep_id, adv_id, eco, pkg, fix_by_raw in exp_rows:
             if dep_id not in eligible_deps:
                 continue
+            fix_by = int(fix_by_raw)
             de = (dep_id, eco)
             pkg_map = open_by_de.get(de)
             if pkg_map is None:
@@ -1679,7 +1680,14 @@ def compute_plan(
                 pkg = run_pkgs[start]
                 if pkg not in exp_map or not run_base_dom[start]:
                     continue
-                bd = run_base_dom[start] & nodeps_dom_mask_by_ep[(eco, pkg)]
+                if eco == "plain":
+                    bd = run_base_dom[start] & nodeps_dom_mask_by_ep[(eco, pkg)]
+                else:
+                    # Keep all valid no-requires releases (already compacted by
+                    # (adv_mask, in_sig, out_sig)) so uncoupled deployments can
+                    # share or 0-slot piggyback on older same-mask versions
+                    # activated by coupled deployments.
+                    bd = run_base_dom[start]
                 if not bd:
                     continue
                 sid = len(states)
@@ -2379,10 +2387,10 @@ def compute_plan(
             for csid in ep_to_coupled_states.get(ep, ()):
                 states[csid].r4_dead_budget = -1
 
-    while used_slots < slots:
-        rem_slots = slots - used_slots
-
-        # 10a. Drain FREE (0-extra-slot) beneficial moves BEFORE re-solving dirty bundles!
+    while True:
+        # 10a. Drain FREE (0-extra-slot) beneficial moves BEFORE re-solving dirty bundles
+        #      (and even when used_slots == slots, so uncoupled/coupled deployments
+        #      piggyback on slots just activated by the final slot!).
         if free_queue:
             free_commits: list[tuple[_CompState, tuple[tuple[int, int], ...]]] = []
             while free_queue:
@@ -2453,6 +2461,19 @@ def compute_plan(
             if free_commits:
                 _apply_upgrades(free_commits)
                 continue
+
+        if used_slots >= slots:
+            if dirty_bundle_queue:
+                while dirty_bundle_queue:
+                    sid = dirty_bundle_queue.popleft()
+                    in_dirty_bundle.discard(sid)
+                    if not needs_bundle_resolve[sid]:
+                        _sync_state_bundles(sid, 0)
+                if free_queue:
+                    continue
+            break
+
+        rem_slots = slots - used_slots
 
         while dirty_bundle_queue:
             sid = dirty_bundle_queue.popleft()

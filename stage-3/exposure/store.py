@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS releases (
 CREATE INDEX IF NOT EXISTS idx_releases_eco_pkg
     ON releases (ecosystem, package);
 
+CREATE INDEX IF NOT EXISTS idx_releases_has_req
+    ON releases (day) WHERE requires_json != '[]';
+
 CREATE TABLE IF NOT EXISTS advisories (
     advisory_id TEXT PRIMARY KEY,
     ecosystem TEXT NOT NULL CHECK (ecosystem IN ('plain', 'wren', 'heron', 'crane')),
@@ -314,8 +317,8 @@ class ExposureStore:
     @contextmanager
     def write_transaction(self) -> Iterator[sqlite3.Connection]:
         """Serialized BEGIN IMMEDIATE transaction committed on clean exit."""
+        conn = self._get_conn()
         with self._write_lock:
-            conn = self._get_conn()
             conn.execute("BEGIN IMMEDIATE")
             try:
                 yield conn
